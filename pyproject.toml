@@ -1,0 +1,89 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mlops-classifier"
+version = "0.1.0"
+description = "Production-oriented breast cancer classification service with MLflow tracking and FastAPI serving."
+readme = "README.md"
+requires-python = "==3.12.*"
+license = { text = "MIT" }
+
+dependencies = [
+    "fastapi>=0.115,<0.120",
+    "mlflow>=2.17,<3.0",
+    "numpy>=2.0,<3.0",
+    "pandas>=2.2,<3.0",
+    "psycopg2-binary>=2.9,<3.0",
+    "pydantic>=2.9,<3.0",
+    "pydantic-settings>=2.6,<3.0",
+    "scikit-learn>=1.5,<2.0",
+    "uvicorn[standard]>=0.32,<0.40",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.27,<0.29",
+    "pytest>=8.3,<9.0",
+    "pytest-cov>=5.0,<7.0",
+    "ruff>=0.8,<0.16",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mlops_classifier"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "UP",   # pyupgrade
+    "ANN",  # flake8-annotations
+    "S",    # flake8-bandit
+    "RET",  # flake8-return
+    "SIM",  # flake8-simplify
+    "PTH",  # flake8-use-pathlib
+    "PL",   # pylint
+    "RUF",  # ruff-specific
+]
+ignore = [
+    "ANN401", # dynamically typed *args/**kwargs are occasionally required
+    "PLR0913", # argument count is governed by review, not a hard limit
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+    "S101",    # assert is the point of a test
+    "PLR2004", # magic values are readable in assertions
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = [
+    "--strict-markers",
+    "--strict-config",
+    "-ra",
+]
+markers = [
+    "integration: requires external services (MLflow, PostgreSQL)",
+]
+
+[tool.coverage.run]
+source = ["src/mlops_classifier"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
