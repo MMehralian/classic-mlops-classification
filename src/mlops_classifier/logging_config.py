@@ -101,6 +101,31 @@ def configure_logging(settings: Settings | None = None) -> None:
     root.setLevel(settings.log_level)
 
 
+def handler_installed() -> bool:
+    """Whether this package's stdout handler is currently on the root logger."""
+    return any(handler.name == _HANDLER_NAME for handler in logging.getLogger().handlers)
+
+
+def reassert_logging(settings: Settings | None = None) -> bool:
+    """Reinstall the handler if third-party code replaced the root configuration.
+
+    ``logging.config.fileConfig`` replaces the root logger's handlers and resets
+    its level. MLflow calls it from its Alembic migration scripts, so the first
+    training run against a new SQL tracking store loses this package's log output
+    from that point on -- precisely the run an operator is most likely to be
+    watching. The root level is also lowered to ``WARNING``, which suppresses the
+    INFO records that make up almost all of this project's logging.
+
+    Returns whether a repair was needed, and does nothing when the handler is
+    already present, so it is safe to call unconditionally.
+    """
+    if handler_installed():
+        return False
+
+    configure_logging(settings)
+    return True
+
+
 def get_logger(name: str) -> logging.Logger:
     """Return a module-level logger; call ``configure_logging`` once at startup."""
     return logging.getLogger(name)

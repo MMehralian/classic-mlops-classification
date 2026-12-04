@@ -79,10 +79,13 @@ python3.12 -m venv .venv
 ## Commands
 
 ```bash
-make lint     # ruff check + ruff format --check
-make format   # apply formatting and safe fixes
-make test     # pytest with coverage
-make check    # lint + test, as CI runs it
+make lint          # ruff check + ruff format --check
+make format        # apply formatting and safe fixes
+make test          # pytest with coverage
+make check         # lint + test, as CI runs it
+make train         # run training
+make mlflow-ui     # browse runs at http://127.0.0.1:5001
+make clean-mlflow  # delete the local tracking database and artifacts
 ```
 
 ## Configuration
@@ -101,7 +104,8 @@ silently falling back.
 | `RANDOM_SEED` | `42` | Drives splitting and training |
 | `TEST_SIZE` | `0.2` | Fraction of the full dataset |
 | `VALIDATION_SIZE` | `0.2` | Must sum with `TEST_SIZE` to less than 1.0 |
-| `MLFLOW_TRACKING_URI` | `http://localhost:5000` | Use the compose service name inside containers |
+| `MLFLOW_TRACKING_URI` | `sqlite:///<repo>/mlflow.db` | Local SQLite store; no server required |
+| `MLFLOW_ARTIFACTS_DIR` | `<repo>/mlartifacts` | Local artifact directory |
 | `MLFLOW_EXPERIMENT_NAME` | `breast-cancer-classification` | |
 | `MODEL_PATH` | `artifacts/models/logistic_regression/model.joblib` | Serving artifact, loaded once at startup |
 | `REPORTS_DIR` | `artifacts/metrics` | Where training writes its evaluation outputs |
@@ -112,15 +116,42 @@ precedence over it.
 ## Training
 
 ```bash
-train-model          # console entrypoint, or: python -m mlops_classifier.train
+train-model                            # console entrypoint
+python -m mlops_classifier.train       # equivalent
+make train                             # equivalent
 ```
 
-Requires a reachable `MLFLOW_TRACKING_URI`. For a run without a server, point it
-at a local directory:
+No server, no external service, and no configuration needed: tracking goes to a
+local SQLite database and artifacts to a local directory, both at the repository
+root, so any of these commands works from any directory.
+
+### MLflow UI
+
+Run from the repository root:
 
 ```bash
-MLFLOW_TRACKING_URI=file://$PWD/mlruns train-model
+mlflow ui --backend-store-uri sqlite:///mlflow.db
 ```
+
+Then open <http://127.0.0.1:5000>.
+
+On macOS, port 5000 is occupied by AirPlay Receiver, which answers every request
+with `403`. Use a different port there:
+
+```bash
+mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5001
+```
+
+Or let `make` do it, from any directory — it resolves the database by absolute
+path and defaults to port 5001:
+
+```bash
+make mlflow-ui                      # http://127.0.0.1:5001
+make mlflow-ui MLFLOW_UI_PORT=5002  # override the port
+```
+
+The `--backend-store-uri` must match `MLFLOW_TRACKING_URI`, otherwise the UI
+opens a different (empty) store and shows no runs.
 
 The job loads the data, ranks the 8 candidate configurations by **validation**
 ROC-AUC, refits the winner on train plus validation, then reads the test split
@@ -128,6 +159,8 @@ exactly once to produce the reported metrics. The test split never influences
 model selection.
 
 ### Outputs
+
+All paths are relative to the repository root, wherever you run from:
 
 ```
 artifacts/
@@ -138,11 +171,14 @@ artifacts/
     evaluation.json           validation and test metrics, confusion matrix
     classification_report.txt per-class precision/recall/F1
     confusion_matrix.csv      labelled 2x2 matrix
+mlflow.db                     MLflow tracking store (SQLite)
+mlartifacts/<run_id>/         artifacts for that run, as logged to MLflow
 ```
 
-Both locations are configurable (`MODEL_PATH`, `REPORTS_DIR`) and the whole
-`artifacts/` tree is git-ignored. The same files are logged to the MLflow run
-alongside the parameters, metrics, tags, and the model with its signature.
+Every location is configurable (`MODEL_PATH`, `REPORTS_DIR`,
+`MLFLOW_TRACKING_URI`, `MLFLOW_ARTIFACTS_DIR`), and all of them are git-ignored.
+The files under `artifacts/` are also logged to the MLflow run alongside the
+parameters, metrics, tags, and the model with its signature.
 
 `model.joblib` holds a `ModelArtifact` — the fitted pipeline plus the feature
 order, decision threshold, positive class, and the scikit-learn version that

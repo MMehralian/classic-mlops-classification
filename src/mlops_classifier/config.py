@@ -18,6 +18,44 @@ Environment = Literal["local", "ci", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 LogFormat = Literal["json", "text"]
 
+# Files that mark the repository root. Used to anchor the MLflow store so that
+# training and the MLflow UI agree on its location no matter where either is
+# launched from.
+ROOT_MARKERS = ("pyproject.toml", ".git")
+
+
+def find_project_root() -> Path:
+    """Locate the repository root, independent of the current directory.
+
+    Searches upward from the working directory first, since that reflects where
+    the user invoked the command, then upward from this module, which covers an
+    editable install invoked from an unrelated directory. Falls back to the
+    working directory when no marker exists, which is the right answer for a
+    container that installs the package non-editable into a known WORKDIR.
+    """
+    for start in (Path.cwd(), Path(__file__).resolve().parent):
+        resolved = start.resolve()
+        for directory in (resolved, *resolved.parents):
+            if any((directory / marker).exists() for marker in ROOT_MARKERS):
+                return directory
+    return Path.cwd().resolve()
+
+
+def default_tracking_uri() -> str:
+    """Local SQLite tracking store at the repository root.
+
+    SQLite rather than a bare directory because the MLflow UI needs a backend
+    store it can query, and an absolute path because ``sqlite:///mlflow.db`` is
+    resolved relative to the process working directory -- running training from
+    a subdirectory would otherwise silently create a second, empty database.
+    """
+    return f"sqlite:///{find_project_root() / 'mlflow.db'}"
+
+
+def default_artifacts_dir() -> Path:
+    """Local artifact directory at the repository root."""
+    return find_project_root() / "mlartifacts"
+
 
 class Settings(BaseSettings):
     """Typed, validated application settings.
@@ -49,21 +87,30 @@ class Settings(BaseSettings):
     test_size: float = Field(default=0.2, gt=0.0, lt=1.0)
     validation_size: float = Field(default=0.2, gt=0.0, lt=1.0)
 
-    mlflow_tracking_uri: str = "http://localhost:5000"
+    # Local-only by default: a SQLite backend store and a project-local artifact
+    # directory, so training needs no server and no external service. Any
+    # scheme MLflow understands can be supplied through the environment; an
+    # ``http(s)://`` value is what selects MLflow's REST client.
+    mlflow_tracking_uri: str = Field(default_factory=default_tracking_uri)
+    mlflow_artifacts_dir: Path = Field(default_factory=default_artifacts_dir)
     mlflow_experiment_name: str = "breast-cancer-classification"
 
-    # Training outputs. Both defaults are deliberately relative: they resolve
-    # against the working directory, which keeps them correct inside a container
-    # regardless of where the package itself is installed. An absolute path from
-    # the environment overrides them for deployments that mount a volume.
+    # Training outputs, anchored to the repository root like the MLflow store so
+    # that running training from a subdirectory does not scatter the model and
+    # metrics into that subdirectory. An absolute path from the environment
+    # overrides them for deployments that mount a volume.
     #
     # The model directory is named after the algorithm so a second model type can
     # be added later without either one having to move.
-    model_path: Path = Path("artifacts/models/logistic_regression/model.joblib")
+    model_path: Path = Field(
+        default_factory=lambda: (
+            find_project_root() / "artifacts" / "models" / "logistic_regression" / "model.joblib"
+        )
+    )
 
     # Evaluation outputs: evaluation.json, classification_report.txt,
     # confusion_matrix.csv.
-    reports_dir: Path = Path("artifacts/metrics")
+    reports_dir: Path = Field(default_factory=lambda: find_project_root() / "artifacts" / "metrics")
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -92,6 +139,21 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         """Whether the application runs in its deployed configuration."""
         return self.app_env == "production"
+
+    @property
+    def mlflow_artifact_uri(self) -> str:
+        """Artifact directory as the ``file://`` URI MLflow expects.
+
+        Resolved to an absolute path first: ``Path.as_uri`` rejects relative
+        paths, so a relative value from the environment would otherwise fail
+        here rather than at startup.
+        """
+        return self.mlflow_artifacts_dir.expanduser().resolve().as_uri()
+
+    @property
+    def uses_local_tracking(self) -> bool:
+        """Whether tracking stays on this machine with no server involved."""
+        return not self.mlflow_tracking_uri.startswith(("http://", "https://"))
 
 
 @lru_cache(maxsize=1)

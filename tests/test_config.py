@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from mlops_classifier.config import Settings, get_settings
+from mlops_classifier import config as config_module
+from mlops_classifier.config import Settings, find_project_root, get_settings
 
 
 def build_settings(**overrides: object) -> Settings:
@@ -27,14 +28,28 @@ def test_defaults_are_usable_without_any_environment() -> None:
     assert settings.model_path.name == "model.joblib"
 
 
-def test_default_output_paths_are_relative_to_the_working_directory() -> None:
-    """Absolute defaults derived from the source tree break once installed non-editable."""
+def test_default_output_paths_are_anchored_to_the_repository_root() -> None:
+    """Relative defaults scatter the model into whichever directory you ran from."""
     settings = build_settings()
+    root = find_project_root()
 
-    assert not settings.model_path.is_absolute()
-    assert not settings.reports_dir.is_absolute()
-    assert settings.model_path == Path("artifacts/models/logistic_regression/model.joblib")
-    assert settings.reports_dir == Path("artifacts/metrics")
+    assert settings.model_path == root / "artifacts/models/logistic_regression/model.joblib"
+    assert settings.reports_dir == root / "artifacts/metrics"
+    assert settings.model_path.is_absolute()
+    assert settings.reports_dir.is_absolute()
+
+
+def test_output_paths_are_independent_of_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from_root = build_settings()
+
+    nested = tmp_path / "some" / "subdir"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+
+    assert build_settings().model_path == from_root.model_path
+    assert build_settings().reports_dir == from_root.reports_dir
 
 
 def test_output_paths_accept_absolute_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,7 +67,7 @@ def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("LOG_LEVEL", "warning")
     monkeypatch.setenv("RANDOM_SEED", "7")
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://mlflow:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:////srv/mlflow/store.db")
 
     settings = build_settings()
 
@@ -60,7 +75,98 @@ def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch
     assert settings.is_production is True
     assert settings.log_level == "WARNING"
     assert settings.random_seed == 7
+    assert settings.mlflow_tracking_uri == "sqlite:////srv/mlflow/store.db"
+
+
+# --- Local MLflow tracking ----------------------------------------------------
+
+
+def test_tracking_defaults_to_local_sqlite() -> None:
+    """Regression test: an http default makes MLflow use its REST client.
+
+    That is what produced ``403`` from the unrelated service occupying port
+    5000, instead of tracking locally.
+    """
+    settings = build_settings()
+
+    assert settings.mlflow_tracking_uri.startswith("sqlite:///")
+    assert settings.mlflow_tracking_uri.endswith("mlflow.db")
+    assert "http://" not in settings.mlflow_tracking_uri
+    assert "https://" not in settings.mlflow_tracking_uri
+    assert settings.uses_local_tracking is True
+
+
+def test_default_tracking_uri_points_at_the_repository_root() -> None:
+    settings = build_settings()
+    expected = find_project_root() / "mlflow.db"
+
+    assert settings.mlflow_tracking_uri == f"sqlite:///{expected}"
+    assert Path(settings.mlflow_tracking_uri.removeprefix("sqlite:///")).is_absolute()
+
+
+def test_artifacts_default_to_a_local_directory_in_the_project() -> None:
+    settings = build_settings()
+
+    assert settings.mlflow_artifacts_dir == find_project_root() / "mlartifacts"
+    assert settings.mlflow_artifacts_dir.is_absolute()
+    assert settings.mlflow_artifact_uri.startswith("file://")
+    assert settings.mlflow_artifact_uri.endswith("mlartifacts")
+
+
+def test_tracking_configuration_is_independent_of_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running from a subdirectory must not create a second, empty store."""
+    from_root = build_settings()
+
+    nested = tmp_path / "deeply" / "nested"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+    from_elsewhere = build_settings()
+
+    assert from_elsewhere.mlflow_tracking_uri == from_root.mlflow_tracking_uri
+    assert from_elsewhere.mlflow_artifacts_dir == from_root.mlflow_artifacts_dir
+
+
+def test_find_project_root_detects_the_repository() -> None:
+    root = find_project_root()
+
+    assert (root / "pyproject.toml").is_file()
+    assert (root / "src" / "mlops_classifier").is_dir()
+
+
+def test_find_project_root_falls_back_to_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A container installing the package non-editable has no repo markers."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_module, "ROOT_MARKERS", ("definitely-not-present.toml",))
+
+    assert find_project_root() == tmp_path.resolve()
+
+
+def test_remote_tracking_is_still_possible_through_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Local by default, not local by force: phase 5 needs a server URI."""
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://mlflow:5000")
+
+    settings = build_settings()
+
     assert settings.mlflow_tracking_uri == "http://mlflow:5000"
+    assert settings.uses_local_tracking is False
+
+
+def test_relative_artifacts_override_is_resolved_to_an_absolute_uri(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``Path.as_uri`` rejects relative paths, so they must be resolved first."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MLFLOW_ARTIFACTS_DIR", "mlartifacts")
+
+    settings = build_settings()
+
+    assert settings.mlflow_artifact_uri == (tmp_path.resolve() / "mlartifacts").as_uri()
 
 
 @pytest.mark.parametrize(

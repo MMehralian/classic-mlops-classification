@@ -45,7 +45,12 @@ from mlops_classifier.evaluation import (
     confusion_matrix_frame,
     evaluate,
 )
-from mlops_classifier.logging_config import configure_logging, get_logger
+from mlops_classifier.logging_config import (
+    configure_logging,
+    get_logger,
+    handler_installed,
+    reassert_logging,
+)
 from mlops_classifier.model import (
     CANDIDATE_PARAMS,
     CLASSIFIER_STEP,
@@ -249,12 +254,71 @@ def write_training_config(config: dict[str, object], path: Path) -> Path:
     return path
 
 
+def ensure_experiment(settings: Settings) -> str:
+    """Point MLflow at the configured store and return the experiment ID.
+
+    The experiment is created explicitly rather than implicitly by
+    ``set_experiment`` because ``artifact_location`` can only be set at creation
+    time. Without it, a SQLite backend would write artifacts to its own default
+    directory instead of the configured one.
+
+    An experiment that already exists keeps the artifact location it was created
+    with; MLflow provides no way to change it afterwards. Changing
+    ``MLFLOW_ARTIFACTS_DIR`` therefore needs either a new experiment name or a
+    deleted store, which is logged below so the mismatch is visible.
+    """
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
+
+    # The first touch of a SQL store runs Alembic migrations, which reconfigure
+    # the root logger and drop our handler. Repair it before continuing, or the
+    # rest of this run produces no output at all.
+    was_configured = handler_installed()
+    existing = mlflow.get_experiment_by_name(settings.mlflow_experiment_name)
+    if was_configured and reassert_logging(settings):
+        logger.debug("reinstalled logging replaced by mlflow database migrations")
+
+    if existing is not None:
+        if existing.artifact_location != settings.mlflow_artifact_uri:
+            logger.warning(
+                "existing experiment has a different artifact location than configured",
+                extra={
+                    "experiment_artifact_location": existing.artifact_location,
+                    "configured_artifact_uri": settings.mlflow_artifact_uri,
+                },
+            )
+        mlflow.set_experiment(experiment_id=existing.experiment_id)
+        return existing.experiment_id
+
+    settings.mlflow_artifacts_dir.mkdir(parents=True, exist_ok=True)
+    experiment_id = mlflow.create_experiment(
+        settings.mlflow_experiment_name,
+        artifact_location=settings.mlflow_artifact_uri,
+    )
+    mlflow.set_experiment(experiment_id=experiment_id)
+
+    logger.info(
+        "mlflow experiment created",
+        extra={
+            "experiment": settings.mlflow_experiment_name,
+            "experiment_id": experiment_id,
+            "artifact_uri": settings.mlflow_artifact_uri,
+        },
+    )
+    return experiment_id
+
+
 def train(settings: Settings | None = None) -> ModelArtifact:
     """Run the full training job and return the saved artifact."""
     settings = settings or get_settings()
 
-    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
-    mlflow.set_experiment(settings.mlflow_experiment_name)
+    logger.info(
+        "mlflow tracking configured",
+        extra={
+            "tracking_uri": settings.mlflow_tracking_uri if settings.uses_local_tracking else None,
+            "local_tracking": settings.uses_local_tracking,
+        },
+    )
+    ensure_experiment(settings)
 
     with mlflow.start_run() as run:
         run_id = run.info.run_id

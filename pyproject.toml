@@ -21,6 +21,12 @@ dependencies = [
     "pydantic>=2.9,<3.0",
     "pydantic-settings>=2.6,<3.0",
     "scikit-learn>=1.5,<2.0",
+    # Pinned below 2.1 on MLflow's behalf. MLflow 2.x declares `sqlalchemy<3`,
+    # but SQLAlchemy 2.1 removed `FallbackAsyncAdaptedQueuePool`, which
+    # mlflow.store.db.utils imports unconditionally. With 2.1 installed, every
+    # SQL-backed tracking store fails at import, so local SQLite tracking is
+    # impossible. Revisit when MLflow tightens its own constraint.
+    "sqlalchemy>=2.0,<2.1",
     "uvicorn[standard]>=0.32,<0.40",
 ]
 

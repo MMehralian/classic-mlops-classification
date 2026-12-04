@@ -15,6 +15,7 @@ import mlflow
 import numpy as np
 import pandas as pd
 import pytest
+from mlflow.store.tracking.rest_store import RestStore
 from sklearn.pipeline import Pipeline
 
 from mlops_classifier import __version__
@@ -31,6 +32,7 @@ from mlops_classifier.train import (
     TRAINING_CONFIG_FILENAME,
     TRAINING_CONFIG_SCHEMA_VERSION,
     build_training_config,
+    ensure_experiment,
     main,
     select_params,
     train,
@@ -306,6 +308,91 @@ def test_main_trains_from_environment_configuration(
     assert artifact.run_id is not None
     assert (tmp_path / "reports" / "evaluation.json").is_file()
     assert (tmp_path / "models" / TRAINING_CONFIG_FILENAME).is_file()
+
+
+# --- Local SQLite tracking ----------------------------------------------------
+
+
+@pytest.fixture
+def local_settings(tmp_path: Path) -> Settings:
+    """Settings mirroring the real defaults: SQLite backend, local artifacts."""
+    return Settings(
+        _env_file=None,
+        mlflow_tracking_uri=f"sqlite:///{tmp_path / 'mlflow.db'}",
+        mlflow_artifacts_dir=tmp_path / "mlartifacts",
+        mlflow_experiment_name="test-local-sqlite",
+        model_path=tmp_path / "artifacts" / "models" / "model.joblib",
+        reports_dir=tmp_path / "artifacts" / "metrics",
+    )
+
+
+def test_ensure_experiment_creates_it_with_the_local_artifact_location(
+    local_settings: Settings,
+) -> None:
+    experiment_id = ensure_experiment(local_settings)
+
+    experiment = mlflow.MlflowClient(
+        tracking_uri=local_settings.mlflow_tracking_uri
+    ).get_experiment(experiment_id)
+
+    assert experiment.name == local_settings.mlflow_experiment_name
+    assert experiment.artifact_location == local_settings.mlflow_artifact_uri
+    assert local_settings.mlflow_artifacts_dir.is_dir()
+
+
+def test_ensure_experiment_is_idempotent(local_settings: Settings) -> None:
+    """A second training run must reuse the experiment, not fail or duplicate."""
+    first = ensure_experiment(local_settings)
+    second = ensure_experiment(local_settings)
+
+    assert first == second
+
+
+def test_training_against_sqlite_creates_the_database_and_logs_a_run(
+    local_settings: Settings, tmp_path: Path
+) -> None:
+    """The end-to-end local path: no server, no REST client, no network."""
+    artifact = train(local_settings)
+
+    database = tmp_path / "mlflow.db"
+    assert database.is_file()
+    assert database.stat().st_size > 0
+
+    client = mlflow.MlflowClient(tracking_uri=local_settings.mlflow_tracking_uri)
+    experiment = client.get_experiment_by_name(local_settings.mlflow_experiment_name)
+    assert experiment is not None
+
+    runs = client.search_runs([experiment.experiment_id])
+    assert len(runs) == 1
+    assert runs[0].info.run_id == artifact.run_id
+    assert runs[0].info.status == "FINISHED"
+
+    assert runs[0].data.metrics[f"test_{SELECTION_METRIC}"] == pytest.approx(
+        artifact.metrics["roc_auc"]
+    )
+    assert f"validation_{SELECTION_METRIC}" in runs[0].data.metrics
+
+
+def test_sqlite_run_writes_artifacts_into_the_configured_directory(
+    local_settings: Settings,
+) -> None:
+    """Without an explicit artifact_location these would land in ./mlruns."""
+    artifact = train(local_settings)
+
+    run_artifacts = local_settings.mlflow_artifacts_dir / str(artifact.run_id) / "artifacts"
+    assert (run_artifacts / MLFLOW_MODEL_ARTIFACT_PATH / "MLmodel").is_file()
+    assert (run_artifacts / MLFLOW_CONFIG_ARTIFACT_PATH / TRAINING_CONFIG_FILENAME).is_file()
+    assert (run_artifacts / "reports" / "evaluation.json").is_file()
+
+
+def test_training_never_contacts_a_rest_store(local_settings: Settings) -> None:
+    """Guards the actual regression: a REST store means a server was involved."""
+    ensure_experiment(local_settings)
+
+    store = mlflow.tracking._tracking_service.utils._get_store()
+
+    assert type(store).__name__ == "SqlAlchemyStore"
+    assert not isinstance(store, RestStore)
 
 
 # --- Reproducible training configuration --------------------------------------
