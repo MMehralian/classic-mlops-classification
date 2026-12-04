@@ -196,7 +196,9 @@ jobs:
             sleep 2
           done
           echo "::error::The API did not become healthy within 60s."
-          docker logs ci-api
+          # `|| true` so a container that never started cannot replace this
+          # step's exit code -- and so the annotation above is what gets read.
+          docker logs ci-api || true
           exit 1
 
       # The smoke extra, not dev: this job needs an HTTP client and the dataset,
@@ -207,10 +209,13 @@ jobs:
       - name: Smoke-test the running container
         run: python scripts/smoke_test.py http://127.0.0.1:8000
 
+      # Always, so a failed smoke test is diagnosable from the run page alone.
+      # Cleanup steps must not invent a failure of their own, hence `|| true`:
+      # whatever actually broke above is the result worth reporting.
       - name: Show container logs
         if: always()
-        run: docker logs ci-api
+        run: docker logs ci-api || true
 
       - name: Stop the container
         if: always()
-        run: docker rm -f ci-api
+        run: docker rm -f ci-api || true
