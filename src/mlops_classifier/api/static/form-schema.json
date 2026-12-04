@@ -1,0 +1,315 @@
+{
+  "generated_by": "scripts/generate_form_schema.py",
+  "source": "sklearn.datasets.load_breast_cancer",
+  "feature_names": [
+    "mean_radius",
+    "mean_texture",
+    "mean_perimeter",
+    "mean_area",
+    "mean_smoothness",
+    "mean_compactness",
+    "mean_concavity",
+    "mean_concave_points",
+    "mean_symmetry",
+    "mean_fractal_dimension",
+    "radius_error",
+    "texture_error",
+    "perimeter_error",
+    "area_error",
+    "smoothness_error",
+    "compactness_error",
+    "concavity_error",
+    "concave_points_error",
+    "symmetry_error",
+    "fractal_dimension_error",
+    "worst_radius",
+    "worst_texture",
+    "worst_perimeter",
+    "worst_area",
+    "worst_smoothness",
+    "worst_compactness",
+    "worst_concavity",
+    "worst_concave_points",
+    "worst_symmetry",
+    "worst_fractal_dimension"
+  ],
+  "groups": [
+    {
+      "key": "mean",
+      "title": "Mean Features",
+      "description": "Average value of each property across the cell nuclei.",
+      "features": [
+        {
+          "name": "mean_radius",
+          "label": "Radius",
+          "observed_min": 6.981,
+          "observed_max": 28.11
+        },
+        {
+          "name": "mean_texture",
+          "label": "Texture",
+          "observed_min": 9.71,
+          "observed_max": 39.28
+        },
+        {
+          "name": "mean_perimeter",
+          "label": "Perimeter",
+          "observed_min": 43.79,
+          "observed_max": 188.5
+        },
+        {
+          "name": "mean_area",
+          "label": "Area",
+          "observed_min": 143.5,
+          "observed_max": 2501.0
+        },
+        {
+          "name": "mean_smoothness",
+          "label": "Smoothness",
+          "observed_min": 0.0526,
+          "observed_max": 0.1634
+        },
+        {
+          "name": "mean_compactness",
+          "label": "Compactness",
+          "observed_min": 0.0194,
+          "observed_max": 0.3454
+        },
+        {
+          "name": "mean_concavity",
+          "label": "Concavity",
+          "observed_min": 0.0,
+          "observed_max": 0.4268
+        },
+        {
+          "name": "mean_concave_points",
+          "label": "Concave points",
+          "observed_min": 0.0,
+          "observed_max": 0.2012
+        },
+        {
+          "name": "mean_symmetry",
+          "label": "Symmetry",
+          "observed_min": 0.106,
+          "observed_max": 0.304
+        },
+        {
+          "name": "mean_fractal_dimension",
+          "label": "Fractal dimension",
+          "observed_min": 0.05,
+          "observed_max": 0.0974
+        }
+      ]
+    },
+    {
+      "key": "error",
+      "title": "Standard Error Features",
+      "description": "Standard error of each property across the cell nuclei.",
+      "features": [
+        {
+          "name": "radius_error",
+          "label": "Radius",
+          "observed_min": 0.1115,
+          "observed_max": 2.873
+        },
+        {
+          "name": "texture_error",
+          "label": "Texture",
+          "observed_min": 0.3602,
+          "observed_max": 4.885
+        },
+        {
+          "name": "perimeter_error",
+          "label": "Perimeter",
+          "observed_min": 0.757,
+          "observed_max": 21.98
+        },
+        {
+          "name": "area_error",
+          "label": "Area",
+          "observed_min": 6.802,
+          "observed_max": 542.2
+        },
+        {
+          "name": "smoothness_error",
+          "label": "Smoothness",
+          "observed_min": 0.0017,
+          "observed_max": 0.0311
+        },
+        {
+          "name": "compactness_error",
+          "label": "Compactness",
+          "observed_min": 0.0023,
+          "observed_max": 0.1354
+        },
+        {
+          "name": "concavity_error",
+          "label": "Concavity",
+          "observed_min": 0.0,
+          "observed_max": 0.396
+        },
+        {
+          "name": "concave_points_error",
+          "label": "Concave points",
+          "observed_min": 0.0,
+          "observed_max": 0.0528
+        },
+        {
+          "name": "symmetry_error",
+          "label": "Symmetry",
+          "observed_min": 0.0079,
+          "observed_max": 0.079
+        },
+        {
+          "name": "fractal_dimension_error",
+          "label": "Fractal dimension",
+          "observed_min": 0.0009,
+          "observed_max": 0.0298
+        }
+      ]
+    },
+    {
+      "key": "worst",
+      "title": "Worst Features",
+      "description": "Largest (worst) value of each property across the cell nuclei.",
+      "features": [
+        {
+          "name": "worst_radius",
+          "label": "Radius",
+          "observed_min": 7.93,
+          "observed_max": 36.04
+        },
+        {
+          "name": "worst_texture",
+          "label": "Texture",
+          "observed_min": 12.02,
+          "observed_max": 49.54
+        },
+        {
+          "name": "worst_perimeter",
+          "label": "Perimeter",
+          "observed_min": 50.41,
+          "observed_max": 251.2
+        },
+        {
+          "name": "worst_area",
+          "label": "Area",
+          "observed_min": 185.2,
+          "observed_max": 4254.0
+        },
+        {
+          "name": "worst_smoothness",
+          "label": "Smoothness",
+          "observed_min": 0.0712,
+          "observed_max": 0.2226
+        },
+        {
+          "name": "worst_compactness",
+          "label": "Compactness",
+          "observed_min": 0.0273,
+          "observed_max": 1.058
+        },
+        {
+          "name": "worst_concavity",
+          "label": "Concavity",
+          "observed_min": 0.0,
+          "observed_max": 1.252
+        },
+        {
+          "name": "worst_concave_points",
+          "label": "Concave points",
+          "observed_min": 0.0,
+          "observed_max": 0.291
+        },
+        {
+          "name": "worst_symmetry",
+          "label": "Symmetry",
+          "observed_min": 0.1565,
+          "observed_max": 0.6638
+        },
+        {
+          "name": "worst_fractal_dimension",
+          "label": "Fractal dimension",
+          "observed_min": 0.055,
+          "observed_max": 0.2075
+        }
+      ]
+    }
+  ],
+  "examples": [
+    {
+      "id": "malignant",
+      "title": "Malignant sample",
+      "description": "Row 0 of the Breast Cancer Wisconsin dataset, a known malignant case.",
+      "values": {
+        "mean_radius": 17.99,
+        "mean_texture": 10.38,
+        "mean_perimeter": 122.8,
+        "mean_area": 1001.0,
+        "mean_smoothness": 0.1184,
+        "mean_compactness": 0.2776,
+        "mean_concavity": 0.3001,
+        "mean_concave_points": 0.1471,
+        "mean_symmetry": 0.2419,
+        "mean_fractal_dimension": 0.07871,
+        "radius_error": 1.095,
+        "texture_error": 0.9053,
+        "perimeter_error": 8.589,
+        "area_error": 153.4,
+        "smoothness_error": 0.006399,
+        "compactness_error": 0.04904,
+        "concavity_error": 0.05373,
+        "concave_points_error": 0.01587,
+        "symmetry_error": 0.03003,
+        "fractal_dimension_error": 0.006193,
+        "worst_radius": 25.38,
+        "worst_texture": 17.33,
+        "worst_perimeter": 184.6,
+        "worst_area": 2019.0,
+        "worst_smoothness": 0.1622,
+        "worst_compactness": 0.6656,
+        "worst_concavity": 0.7119,
+        "worst_concave_points": 0.2654,
+        "worst_symmetry": 0.4601,
+        "worst_fractal_dimension": 0.1189
+      }
+    },
+    {
+      "id": "benign",
+      "title": "Benign sample",
+      "description": "Row 19 of the Breast Cancer Wisconsin dataset, a known benign case.",
+      "values": {
+        "mean_radius": 13.54,
+        "mean_texture": 14.36,
+        "mean_perimeter": 87.46,
+        "mean_area": 566.3,
+        "mean_smoothness": 0.09779,
+        "mean_compactness": 0.08129,
+        "mean_concavity": 0.06664,
+        "mean_concave_points": 0.04781,
+        "mean_symmetry": 0.1885,
+        "mean_fractal_dimension": 0.05766,
+        "radius_error": 0.2699,
+        "texture_error": 0.7886,
+        "perimeter_error": 2.058,
+        "area_error": 23.56,
+        "smoothness_error": 0.008462,
+        "compactness_error": 0.0146,
+        "concavity_error": 0.02387,
+        "concave_points_error": 0.01315,
+        "symmetry_error": 0.0198,
+        "fractal_dimension_error": 0.0023,
+        "worst_radius": 15.11,
+        "worst_texture": 19.26,
+        "worst_perimeter": 99.7,
+        "worst_area": 711.2,
+        "worst_smoothness": 0.144,
+        "worst_compactness": 0.1773,
+        "worst_concavity": 0.239,
+        "worst_concave_points": 0.1288,
+        "worst_symmetry": 0.2977,
+        "worst_fractal_dimension": 0.07259
+      }
+    }
+  ]
+}

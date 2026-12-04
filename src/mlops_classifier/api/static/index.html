@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Breast Cancer Classifier</title>
+    <meta
+      name="description"
+      content="Interactive interface for the Breast Cancer Wisconsin logistic regression classifier."
+    />
+    <link rel="stylesheet" href="./static/styles.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="masthead__inner">
+        <div>
+          <h1>Breast Cancer Classifier</h1>
+          <p class="masthead__subtitle">
+            Logistic regression on the Breast Cancer Wisconsin dataset.
+            The positive class is <strong>malignant</strong>.
+          </p>
+        </div>
+        <!-- Populated from /model-info once the page loads. Static markup here
+             would be a second, un-synchronised copy of the model's identity. -->
+        <dl class="model-badge" id="model-badge" aria-live="polite">
+          <div class="model-badge__item">
+            <dt>Status</dt>
+            <dd id="badge-status" class="pill pill--neutral">checking…</dd>
+          </div>
+          <div class="model-badge__item">
+            <dt>Model</dt>
+            <dd id="badge-model">—</dd>
+          </div>
+          <div class="model-badge__item">
+            <dt>Version</dt>
+            <dd id="badge-version" class="mono">—</dd>
+          </div>
+        </dl>
+      </div>
+    </header>
+
+    <main class="layout">
+      <!-- novalidate: the browser's native bubbles stop at the first bad field
+           and cannot be styled. The script runs the same checks and reports all
+           of them at once. The type/step/min attributes stay for the numeric
+           keypad and spinners. -->
+      <form class="panel panel--form" id="predict-form" novalidate>
+        <div class="panel__header">
+          <div>
+            <h2>Input features</h2>
+            <p class="panel__hint">
+              All <span id="feature-count">30</span> measurements are required.
+              Hints show each field's exact API name and the range observed in
+              the training data; values outside it are still accepted.
+            </p>
+          </div>
+          <div class="toolbar">
+            <label class="sr-only" for="example-select">Example sample</label>
+            <select id="example-select" class="select"></select>
+            <button type="button" class="button button--ghost" id="load-example">
+              Load Example
+            </button>
+            <button type="button" class="button button--ghost" id="reset-form">
+              Reset
+            </button>
+          </div>
+        </div>
+
+        <!-- The three sections are built from static/form-schema.json, which is
+             generated from the model's own feature contract. See
+             scripts/generate_form_schema.py. -->
+        <div id="feature-sections" class="sections">
+          <p class="loading-note" id="schema-loading">Loading the feature schema…</p>
+        </div>
+
+        <div class="panel__footer">
+          <button type="submit" class="button button--primary" id="predict-button">
+            <span class="spinner" aria-hidden="true"></span>
+            <span class="button__label">Predict</span>
+          </button>
+          <p class="panel__hint" id="form-status" role="status"></p>
+        </div>
+      </form>
+
+      <aside class="result-column">
+        <section class="panel panel--result" aria-labelledby="result-heading">
+          <div class="panel__header panel__header--tight">
+            <h2 id="result-heading">Prediction</h2>
+          </div>
+
+          <!-- One container per state; exactly one is visible at a time. -->
+          <div class="result" id="result-empty">
+            <p class="placeholder">
+              Enter the measurements, or load an example, then select
+              <strong>Predict</strong>.
+            </p>
+          </div>
+
+          <div class="result is-hidden" id="result-loading" aria-live="polite">
+            <p class="placeholder">
+              <span class="spinner spinner--inline" aria-hidden="true"></span>
+              Scoring the sample…
+            </p>
+          </div>
+
+          <div class="result is-hidden" id="result-error" role="alert">
+            <p class="alert__title" id="error-title">Something went wrong</p>
+            <p class="alert__message" id="error-message"></p>
+            <ul class="alert__list" id="error-list"></ul>
+          </div>
+
+          <div class="result is-hidden" id="result-success" aria-live="polite">
+            <p class="verdict" id="verdict">
+              <span class="verdict__label" id="verdict-label"></span>
+              <span class="verdict__note" id="verdict-note"></span>
+            </p>
+
+            <h3 class="result__subhead">Class probabilities</h3>
+            <div class="bars" id="probability-bars"></div>
+
+            <dl class="meta">
+              <div class="meta__row">
+                <dt>Predicted class</dt>
+                <dd id="meta-class" class="mono"></dd>
+              </div>
+              <div class="meta__row">
+                <dt>Model version</dt>
+                <dd id="meta-version" class="mono"></dd>
+              </div>
+              <div class="meta__row">
+                <dt>API response time</dt>
+                <dd id="meta-latency" class="mono"></dd>
+              </div>
+            </dl>
+
+            <p class="disclaimer">
+              A demonstration of an ML serving stack. Not a medical device and
+              not a diagnosis.
+            </p>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <p>
+        Predictions come from the service's own <code>POST /predict</code>
+        endpoint. See <a href="./docs">API docs</a>,
+        <a href="./model-info">/model-info</a>, and
+        <a href="./health">/health</a>.
+      </p>
+    </footer>
+
+    <script src="./static/app.js"></script>
+  </body>
+</html>

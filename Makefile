@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
-.PHONY: help install lock lint format test check train validate mlflow-ui serve \
-        docker-build docker-up docker-down docker-logs docker-smoke \
+.PHONY: help install lock lint format test check train validate form-schema \
+        mlflow-ui serve docker-build docker-up docker-down docker-logs docker-smoke \
         docker-base-digest clean clean-mlflow
 
 PYTHON ?= python3.12
@@ -49,6 +49,12 @@ train: ## Train the model, tracking to the local SQLite store
 
 validate: ## Check the trained artifacts are complete and servable, as CI does
 	$(BIN)/python scripts/validate_artifacts.py
+
+# Only needed when the feature contract changes. The committed output is checked
+# against feature_names() by the test suite, so forgetting this fails CI rather
+# than shipping a form that disagrees with the model.
+form-schema: ## Regenerate the web form's feature schema and example inputs
+	$(BIN)/python scripts/generate_form_schema.py
 
 mlflow-ui: ## Serve the MLflow UI against the local SQLite store
 	@echo "MLflow UI: http://127.0.0.1:$(MLFLOW_UI_PORT)"

@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from mlops_classifier import __version__
 from mlops_classifier.api.routes import router
 from mlops_classifier.api.state import lifespan
+from mlops_classifier.api.web import register_web
 from mlops_classifier.config import Settings, get_settings
 from mlops_classifier.logging_config import configure_logging, get_logger
 from mlops_classifier.service import PredictionError
@@ -40,6 +41,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.include_router(router)
+
+    # After the router, so the JSON endpoints are matched first and the browser
+    # interface only adds `/` and `/static/*`.
+    register_web(app)
 
     @app.exception_handler(RequestValidationError)
     async def _handle_validation_error(_: Request, error: RequestValidationError) -> JSONResponse:
