@@ -1,0 +1,216 @@
+name: CI
+
+# Pull requests are gated before merge, and main is re-checked after it, so a
+# merge of two individually-green branches cannot leave main broken unnoticed.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Least privilege: nothing here writes to the repository, publishes a package,
+# or comments on a pull request, so a read-only token is all any job needs. Set
+# at the top level so a new job cannot silently inherit something wider.
+permissions:
+  contents: read
+
+# Supersede in-progress runs for the same branch or pull request. Only the head
+# commit's result matters, and this stops a rapid push sequence from queueing
+# behind itself. Never cancels on main, where every commit's result is a record.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+  # `ci` is one of the environments Settings validates, so the application is
+  # configured as deliberately here as it is in production -- not left on the
+  # local developer defaults.
+  APP_ENV: ci
+  # Plain text reads better than JSON in the Actions log viewer, which has no
+  # structured-log support. Deployments keep the default, json.
+  LOG_FORMAT: text
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  # Job 1 -- the fast gate. Lint, formatting, and the full test suite, which is
+  # hermetic: no MLflow server, no network, no trained model required.
+  quality:
+    name: Python quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          # Keyed on the files that determine what gets installed, so the cache
+          # is reused across runs and invalidated the moment either changes.
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements/serve.txt
+
+      - name: Install the project with dev extras
+        run: pip install -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check --output-format=github .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Pytest
+        run: pytest --cov
+
+  # Job 2 -- prove the training pipeline still runs end to end and produces
+  # artifacts the serving layer can load. Runs in parallel with job 1: it is the
+  # slower of the two and does not depend on it.
+  model:
+    name: Model validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Isolated, ephemeral tracking. Pointing at the runner's temp directory
+      # keeps the SQLite store and artifacts out of the workspace, so neither
+      # can be mistaken for a build output or picked up by the Docker context,
+      # and guarantees every run starts from an empty store.
+      MLFLOW_TRACKING_URI: sqlite:///${{ runner.temp }}/mlflow/tracking.db
+      MLFLOW_ARTIFACTS_DIR: ${{ runner.temp }}/mlflow/artifacts
+      MLFLOW_EXPERIMENT_NAME: ci
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements/serve.txt
+
+      # The training extra, not dev: training needs MLflow, but this job runs no
+      # tests, and installing only what it uses keeps the two jobs' dependency
+      # surfaces honest about which code needs what.
+      - name: Install the project with training extras
+        run: pip install -e ".[training]"
+
+      - name: Create the tracking directory
+        run: mkdir -p "${{ runner.temp }}/mlflow/artifacts"
+
+      - name: Run the training pipeline
+        run: train-model
+
+      # Asserts the artifact exists, deserialises, matches the 30-feature
+      # contract, can actually score a sample, and that the metrics files are
+      # complete and clear the regression floors. Also re-checks that tracking
+      # never left the runner.
+      - name: Validate the generated artifacts
+        run: python scripts/validate_artifacts.py
+
+      # `artifacts/` is git-ignored, so a fresh checkout has no model and the
+      # Docker build -- which bakes one into the image -- cannot run without
+      # this. Handing the freshly trained model to job 3 also means the image is
+      # built from the model this very commit produces, rather than whatever a
+      # developer happened to have on disk.
+      - name: Upload the trained model for the Docker build
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-artifact
+          path: artifacts/models/logistic_regression/model.joblib
+          if-no-files-found: error
+          retention-days: 7
+
+      # Training evidence for the run, kept separately: useful when reviewing a
+      # pull request that moves a metric, and not needed by the image.
+      - name: Upload the evaluation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-reports
+          path: artifacts/metrics/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Job 3 -- prove the production image still builds. Build only: nothing is
+  # pushed to a registry and nothing is deployed, on any trigger.
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Gated on the training job purely because the image needs its model.
+    needs: model
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements/serve.txt
+
+      - name: Download the trained model
+        uses: actions/download-artifact@v4
+        with:
+          name: model-artifact
+          path: artifacts/models/logistic_regression/
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # Explicitly not pushed. Registry publication is a later phase, and
+          # until then CI needs no registry credentials at all.
+          push: false
+          # Load into the daemon so the next step can run the image.
+          load: true
+          tags: mlops-classifier:ci
+          # Layer cache in the Actions cache, so an unchanged lock file does not
+          # reinstall scikit-learn on every run.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # A build that succeeds can still produce an image that cannot serve -- a
+      # wrong CMD or an artifact the non-root user cannot read would both pass
+      # the build. Starting it and scoring a real sample is what rules that out.
+      - name: Start the container
+        run: |
+          docker run -d --name ci-api -p 8000:8000 mlops-classifier:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health > /dev/null; then
+              echo "API is responding."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::The API did not become healthy within 60s."
+          docker logs ci-api
+          exit 1
+
+      # The smoke extra, not dev: this job needs an HTTP client and the dataset,
+      # not MLflow or a test runner.
+      - name: Install the smoke test's dependencies
+        run: pip install -e ".[smoke]"
+
+      - name: Smoke-test the running container
+        run: python scripts/smoke_test.py http://127.0.0.1:8000
+
+      - name: Show container logs
+        if: always()
+        run: docker logs ci-api
+
+      - name: Stop the container
+        if: always()
+        run: docker rm -f ci-api

@@ -1,0 +1,52 @@
+# Local run of the inference image.
+#
+# Deliberately one service. Serving needs a model file and nothing else, so
+# there is no tracking server and no database here: MLflow and PostgreSQL belong
+# to training, which runs on the developer's machine, and adding them would mean
+# the API could not start without infrastructure it never calls.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mlops-classifier:local
+    container_name: mlops-classifier-api
+    ports:
+      - "8000:8000"
+    environment:
+      # Everything the application reads comes from here; nothing is baked into
+      # the code and no secrets are involved, since inference needs none.
+      APP_ENV: production
+      LOG_LEVEL: INFO
+      LOG_FORMAT: json
+      PORT: 8000
+    # unless-stopped rather than always: a crash or a daemon restart should bring
+    # the API back, but an explicit `docker compose stop` should stay stopped.
+    restart: unless-stopped
+    healthcheck:
+      # Uses the API's own /health endpoint, through the interpreter already in
+      # the image -- the slim base has no curl, and adding one purely to probe
+      # would enlarge the runtime image.
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health").read()
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The model is deserialised before the first request is accepted, so the
+      # first probe has to allow for that rather than failing the container.
+      start_period: 15s
+    # The image is self-contained: the model lives in a layer and nothing is
+    # written at runtime, so a read-only root filesystem costs nothing and turns
+    # a would-be write into an immediate error. /tmp stays writable because
+    # scientific libraries occasionally use it for temporary memory maps.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

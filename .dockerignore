@@ -1,0 +1,72 @@
+# What the build context may contain. The Dockerfile names every file the image
+# needs, so this list keeps the rest out: it shrinks the context, keeps local
+# state and secrets from ever reaching a layer, and stops a stale .venv from
+# shadowing the locked dependencies.
+
+# Version control, CI, and agent configuration
+.git
+.gitattributes
+.gitignore
+.github
+.claude
+CLAUDE.md
+
+# Virtualenvs, build output, and tooling caches
+.venv
+venv
+__pycache__
+*.py[cod]
+*.egg-info
+build
+dist
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+htmlcov
+coverage.xml
+
+# Secrets and local configuration. These must never enter an image: a layer is
+# readable by anyone who can pull it, and deleting the file in a later layer
+# does not remove it from the history.
+.env
+.env.*
+env.example
+secrets
+*.pem
+*.key
+
+# Local MLflow state -- the SQLite tracking database and logged run artifacts.
+# Inference reads a model file and never talks to a tracking store, so none of
+# this is a runtime input.
+mlflow.db
+*.db
+*.sqlite
+*.sqlite3
+mlruns
+mlartifacts
+.postgres-data
+
+# Training outputs. Excluded wholesale, then the fitted pipeline is re-included:
+# it is the one artifact the image genuinely needs. The metrics reports are
+# training evidence rather than runtime inputs, and this ordering means a new
+# subdirectory under artifacts/ stays out until someone opts it in.
+artifacts
+!artifacts/models/logistic_regression/model.joblib
+
+# Tests, tooling, and container definitions are not runtime inputs. Excluding
+# the Dockerfile and compose file also means editing a comment in either one
+# does not invalidate the cached dependency layers.
+tests
+Makefile
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# Editors and OS
+.DS_Store
+.idea
+.vscode
+*.swp
+*~
