@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     # Serving artifact produced by training and loaded once at API startup.
     model_path: Path = PROJECT_ROOT / "models" / "model.joblib"
 
+    # Training reports (classification report, confusion matrix, metrics).
+    # Deliberately relative: resolved against the working directory, which keeps
+    # it correct inside a container regardless of where the package is installed.
+    reports_dir: Path = Path("reports")
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _upper(cls, value: object) -> object:
