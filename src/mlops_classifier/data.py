@@ -20,6 +20,7 @@ split; preprocessing is fitted inside the training pipeline.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import pandas as pd
 from sklearn.datasets import load_breast_cancer
@@ -66,14 +67,22 @@ class DataSplits:
     test: Dataset
 
 
+@lru_cache(maxsize=1)
+def feature_names() -> tuple[str, ...]:
+    """The 30 feature columns, snake_cased, in the order the loader produces them.
+
+    The single source of truth for the column contract: training builds its frame
+    from this, and the serving layer builds its request schema from it, so the two
+    cannot drift apart. Cached because the loader parses a bundled CSV.
+    """
+    return tuple(str(name).replace(" ", "_") for name in load_breast_cancer().feature_names)
+
+
 def load_dataset() -> Dataset:
     """Load the dataset with malignant as the positive class and snake_case columns."""
     bunch = load_breast_cancer()
 
-    features = pd.DataFrame(
-        bunch.data,
-        columns=[str(name).replace(" ", "_") for name in bunch.feature_names],
-    )
+    features = pd.DataFrame(bunch.data, columns=list(feature_names()))
 
     # Resolved from target_names rather than hardcoded, so an upstream change to
     # the label order cannot silently invert the positive class.

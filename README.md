@@ -14,7 +14,7 @@ The positive class is **malignant**.
 | 1 | Project scaffolding, configuration, structured logging | Done |
 | 2 | Data loading and deterministic stratified splitting | Done |
 | 3 | Training pipeline, metrics, MLflow tracking | Done |
-| 4 | FastAPI serving (`/health`, `/model-info`, `/predict`) | Planned |
+| 4 | FastAPI serving (`/health`, `/model-info`, `/predict`) | Done |
 | 5 | Docker, Docker Compose, PostgreSQL MLflow backend | Planned |
 | 6 | GitHub Actions CI | Planned |
 | 7 | Deployment to Render | Planned |
@@ -84,7 +84,8 @@ make format        # apply formatting and safe fixes
 make test          # pytest with coverage
 make check         # lint + test, as CI runs it
 make train         # run training
-make mlflow-ui     # browse runs at http://127.0.0.1:5001
+make serve         # serve the API at http://127.0.0.1:8000
+make mlflow-ui     # browse runs (prints the URL it binds)
 make clean-mlflow  # delete the local tracking database and artifacts
 ```
 
@@ -143,11 +144,11 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5001
 ```
 
 Or let `make` do it, from any directory — it resolves the database by absolute
-path and defaults to port 5001:
+path and prints the URL it binds:
 
 ```bash
-make mlflow-ui                      # http://127.0.0.1:5001
-make mlflow-ui MLFLOW_UI_PORT=5002  # override the port
+make mlflow-ui                      # uses MLFLOW_UI_PORT
+make mlflow-ui MLFLOW_UI_PORT=5005  # override the port
 ```
 
 The `--backend-store-uri` must match `MLFLOW_TRACKING_URI`, otherwise the UI
@@ -199,6 +200,127 @@ library versions from `training_config.json`, a re-run reproduces the same
 model: splits are deterministic and stratified, the candidate list is ordered so
 ties resolve the same way, and `max` takes the first maximum.
 
+## Serving API
+
+Train first — the API loads an existing artifact and never trains:
+
+```bash
+make train
+make serve                                  # http://127.0.0.1:8000
+make serve API_PORT=9000                     # override host/port
+```
+
+Equivalent without `make`:
+
+```bash
+.venv/bin/uvicorn mlops_classifier.api.app:create_app --factory --reload \
+  --host 127.0.0.1 --port 8000
+```
+
+`create_app` is a factory, so importing the module has no side effects; the
+artifact is deserialised once in the lifespan handler, before the first request
+is accepted. A missing or unusable artifact **fails startup** rather than
+serving an API that cannot predict. Interactive docs are at `/docs`.
+
+### Endpoints
+
+| Method | Path | Purpose |
+| ------ | ---- | ------- |
+| GET | `/health` | Liveness plus whether a model is loaded |
+| GET | `/model-info` | Model type, version, feature contract, class mapping |
+| POST | `/predict` | Score one sample from its 30 measurements |
+
+`GET /health` returns 200 even when no model is loaded, reporting
+`"status": "degraded"`. A probe needs to distinguish "process is dead" from
+"process is alive but not ready", and a 503 would conflate the two.
+`/model-info` and `/predict` do return 503 without a model.
+
+```bash
+curl -s http://127.0.0.1:8000/health
+```
+
+```json
+{ "status": "ok", "model_loaded": true, "app_name": "mlops-classifier", "app_version": "0.1.0" }
+```
+
+```bash
+curl -s http://127.0.0.1:8000/model-info
+```
+
+Returns the model type, version, `n_features`, the full `feature_names` list in
+fitted order, the class mapping, threshold, training metrics, and the MLflow
+`run_id` the model came from.
+
+### Class encoding
+
+**`1` is malignant.** The raw scikit-learn dataset encodes `0 = malignant`; this
+project inverts it so the positive class is the clinically costly one (see
+[Target labels](#target-labels)). `/model-info` publishes the mapping as
+`{"0": "benign", "1": "malignant"}`, every response carries an explicit
+`predicted_label`, and `probabilities` is keyed by label name — so no client has
+to depend on the convention.
+
+Probability columns are located through the fitted estimator's `classes_` rather
+than by position, and the decision applies the threshold stored on the artifact
+rather than `pipeline.predict`'s implicit 0.5, so a served decision matches the
+evaluated one.
+
+### POST /predict
+
+All 30 features are required, as finite JSON numbers. Key order is irrelevant —
+the service reorders them into the fitted column order.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/predict \
+  -H 'content-type: application/json' \
+  -d '{
+    "mean_radius": 17.99, "mean_texture": 10.38, "mean_perimeter": 122.8,
+    "mean_area": 1001.0, "mean_smoothness": 0.1184, "mean_compactness": 0.2776,
+    "mean_concavity": 0.3001, "mean_concave_points": 0.1471, "mean_symmetry": 0.2419,
+    "mean_fractal_dimension": 0.07871, "radius_error": 1.095, "texture_error": 0.9053,
+    "perimeter_error": 8.589, "area_error": 153.4, "smoothness_error": 0.006399,
+    "compactness_error": 0.04904, "concavity_error": 0.05373,
+    "concave_points_error": 0.01587, "symmetry_error": 0.03003,
+    "fractal_dimension_error": 0.006193, "worst_radius": 25.38,
+    "worst_texture": 17.33, "worst_perimeter": 184.6, "worst_area": 2019.0,
+    "worst_smoothness": 0.1622, "worst_compactness": 0.6656, "worst_concavity": 0.7119,
+    "worst_concave_points": 0.2654, "worst_symmetry": 0.4601,
+    "worst_fractal_dimension": 0.1189
+  }'
+```
+
+That is row 0 of the dataset, a true malignant case:
+
+```json
+{
+  "prediction": 1,
+  "predicted_label": "malignant",
+  "probabilities": {
+    "benign": 1.3507689411440538e-08,
+    "malignant": 0.9999999864923106
+  },
+  "model_version": "0.1.0+e56c5456"
+}
+```
+
+### Input validation
+
+The request schema is generated from the dataset's column contract, so it cannot
+drift from the model that was fitted. Rejected with `422`:
+
+| Input | Error type |
+| ----- | ---------- |
+| Any of the 30 features absent | `missing` |
+| An unknown or misspelled column | `extra_forbidden` |
+| A string, boolean, `null`, array, or object | `float_type` |
+| `NaN`, `Infinity`, `-Infinity` | `finite_number` |
+
+Error bodies report `type`, `loc`, and `msg` but deliberately **omit the
+submitted value**: these are patient measurements, and they have no place in an
+error payload or a log aggregator. It also keeps the handler total — FastAPI's
+default 422 echoes the rejected input, and rendering a rejected `NaN` raises,
+turning a clean 422 into an unhandled 500.
+
 ## Logging
 
 `configure_logging()` installs a single stdout handler emitting one JSON object per
@@ -223,6 +345,12 @@ src/mlops_classifier/   application package
   evaluation.py         metrics, classification report, confusion matrix
   artifact.py           the training-to-serving artifact contract
   train.py              training orchestration and MLflow tracking
+  service.py            inference logic, independent of the web layer
+  api/
+    app.py              application factory and error handlers
+    routes.py           endpoint definitions
+    schemas.py          request and response models
+    state.py            model loading, lifespan, and the service dependency
 tests/                  pytest suite
 ```
 
