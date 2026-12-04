@@ -17,7 +17,7 @@ The positive class is **malignant**.
 | 4 | FastAPI serving (`/health`, `/model-info`, `/predict`) | Done |
 | 5 | Docker and Docker Compose for the serving image | Done |
 | 6 | GitHub Actions CI | Done |
-| 7 | Deployment to Render | Planned |
+| 7 | Continuous deployment to Render | Workflow implemented, not yet exercised |
 
 A PostgreSQL MLflow backend was originally planned alongside phase 5 and has
 been dropped: inference reads a model file, so the serving container needs
@@ -514,6 +514,147 @@ REPORTS_DIR="$CI_TMP/metrics" \
    the same Pytest, the same `train-model`, and the same `docker build` — there
    is no CI-only tooling for a failure to hide behind.
 
+## Continuous deployment
+
+`.github/workflows/deploy.yml` deploys to Render. It is a **separate workflow,
+chained off CI** rather than a fourth job inside it:
+
+```
+push to main ──> CI (quality, model, docker) ──┐
+                                               │ workflow_run: completed
+pull request ──> CI ───────────────────────────┤
+                                               ▼
+                                         Deploy  ──guards──> POST deploy hook ──> Render
+                                                              (repository secret)
+```
+
+Why a second workflow rather than a job in `ci.yml`:
+
+- **The credential never sits in a workflow a pull request can edit.** A
+  `workflow_run` workflow always executes the copy of the file that is on the
+  default branch, so a pull request can change what CI does but cannot change
+  what `deploy.yml` does — and so cannot reach the deploy hook. A deploy job
+  inside `ci.yml` would run the proposed version of that file.
+- **CI stays credential-free.** It needs no secrets at all, which keeps it safe
+  to run on contributions.
+- **Deployment is gated on the whole of CI**, not on one job's success.
+
+### Triggers and guards
+
+The trigger is `workflow_run` on the workflow **named `CI`** — the `name:` field
+in `ci.yml`, not its filename. Renaming the CI workflow silently stops
+deployments, because a `workflow_run` trigger matching nothing is not an error.
+
+`workflow_run` fires on *every* completed CI run, including failures and pull
+requests, so the job carries three guards on top of the trigger's
+`branches: [main]` filter:
+
+| Guard | Condition | What it stops |
+| ----- | --------- | ------------- |
+| Conclusion | `workflow_run.conclusion == 'success'` | Deploying a red build |
+| Trigger | `workflow_run.event == 'push'` | Deploying from a pull request |
+| Branch | `workflow_run.head_branch == 'main'` | Deploying any other branch |
+
+The branch guard overlaps the `branches:` filter deliberately. The filter alone
+would admit a *fork* pull request whose head branch happens to be named `main`;
+the `event == 'push'` guard is what actually excludes it.
+
+A run that fails the guards appears as a **skipped** job, so "CI passed but
+nothing deployed" is visible in the Actions tab rather than being a silent
+non-event.
+
+Two further properties:
+
+- **`permissions: {}`** — all scopes dropped. The workflow checks nothing out
+  and writes no commits, statuses, or comments, so the Actions token needs
+  nothing. The deploy hook is unrelated to that token.
+- **Serialised, never interrupted.** `concurrency: deploy-render-production`
+  with `cancel-in-progress: false`, because aborting a half-applied deploy
+  leaves the service in a state no commit describes. GitHub keeps only the
+  newest *pending* run per group, so a burst of merges collapses into "deploy
+  the latest commit" instead of replaying every intermediate one.
+
+### Required GitHub secret
+
+One secret, `RENDER_DEPLOY_HOOK_URL`.
+
+1. In the **Render** dashboard, open the Web Service → **Settings** → scroll to
+   **Deploy Hook** → copy the URL. It looks like
+   `https://api.render.com/deploy/srv-XXXX?key=YYYY`.
+2. In **GitHub**, go to the repository → **Settings** → **Secrets and variables**
+   → **Actions** → **New repository secret**.
+3. Name it exactly `RENDER_DEPLOY_HOOK_URL`, paste the URL as the value, and
+   save.
+
+**The whole URL is the credential.** The `key` query parameter authenticates the
+request, so there is no safe prefix to log — anyone holding the URL can trigger
+a deployment. Treat it like a password: never commit it, never echo it, and
+rotate it (regenerate the hook in Render, then update the secret) if it leaks.
+
+How the workflow keeps it out of the logs:
+
+- Passed to the step through `env:`, never interpolated into the command line,
+  so it cannot appear in a shell trace or the runner's process list.
+- `curl --silent` **without** `--show-error`, and `--write-out '%{http_code}'`
+  instead of `--fail`. Curl's own failure messages can quote the URL it was
+  given; reading the status code ourselves keeps it out of every failure path. A
+  transport failure surfaces as HTTP `000` instead.
+- Only the HTTP status and Render's `deploy.id` are printed. The response body
+  is echoed on failure alone — it distinguishes a deleted service from a
+  suspended one — and does not contain the URL.
+- Actions additionally masks any registered secret in log output, as a backstop
+  rather than the primary defence.
+
+If the secret is missing, the job fails with a clear message instead of silently
+calling nothing.
+
+### Before this can work
+
+Three preconditions, none of which are the workflow's doing:
+
+1. **`main` must exist, and both workflow files must be on it.** GitHub only
+   fires `workflow_run` for workflow files present on the default branch. Local
+   refs currently show `feature/phase-1-scaffolding` as the only branch, so
+   until this work lands on `main`, `deploy.yml` will never trigger.
+2. **Turn Render's own auto-deploy off.** A Render Web Service connected to a
+   repository deploys on push by default. Leaving that on *and* calling the
+   deploy hook means two deployments per merge — the duplicate this workflow is
+   meant to prevent. Set **Settings → Auto-Deploy → No** so the hook is the only
+   path to production.
+3. **The image needs a model artifact that is not in the repository.**
+   `artifacts/` is git-ignored, so `model.joblib` is untracked and the
+   Dockerfile's `COPY artifacts/models/logistic_regression/model.joblib` will
+   fail when Render builds from a clone. CI sidesteps this by handing the
+   artifact from the `model` job to the `docker` job; Render has no equivalent.
+   Resolving it is a deliberate decision, not a tweak:
+
+   | Option | Trade-off |
+   | ------ | --------- |
+   | Commit the artifact | Simplest, and makes the deployed model auditable — but puts a binary in Git history, against this project's Git standards unless explicitly allowed |
+   | Push the CI-built image to a registry and point Render at the image | Deploys the *exact* image CI smoke-tested; needs a registry, credentials, and a change to how Render pulls |
+   | Train during the Docker build | No handoff needed — but pulls MLflow into the serving image, lengthens every build, and the deployed model is no longer the one CI validated |
+
+   The second is the right end state for a project structured this way: it keeps
+   "the artifact CI verified" and "the artifact production runs" the same bytes.
+
+### A green deploy job is not a successful deployment
+
+The hook returns as soon as Render **queues** the build. The build, the health
+check, and the cutover all happen afterwards and can each fail. The workflow
+therefore reports that the deployment was *requested*, and says so in the job
+summary; confirm the outcome in the Render dashboard, or against `/health` and
+`/model-info` on the service URL.
+
+Closing that gap means polling the Render API for the deploy's terminal status,
+which needs a second credential (a Render API key) and is a deliberate addition
+rather than part of this workflow.
+
+Worth adding if this becomes a real production path: a GitHub **environment**
+with protection rules, so deployments require an approval or a wait timer and
+the hook becomes an environment secret rather than a repository one; and pinning
+actions to commit SHAs. Neither is configured here, because both change
+repository settings rather than files.
+
 ## Logging
 
 `configure_logging()` installs a single stdout handler emitting one JSON object per
@@ -552,6 +693,7 @@ requirements/
   serve.txt             pinned, hash-locked serving dependencies
 .github/workflows/
   ci.yml                quality, model validation, and Docker build
+  deploy.yml            Render deployment, chained off a successful CI run
 Dockerfile              multi-stage build of the inference image
 docker-compose.yml      local run of that image
 ```

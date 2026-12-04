@@ -1,0 +1,136 @@
+name: Deploy
+
+# Chained off CI rather than triggered directly by a push, so a deployment can
+# only follow a commit whose quality, model, and Docker checks have all gone
+# green. `workflow_run` is also the trigger that makes it safe for this workflow
+# -- and not CI -- to hold the deploy credential: GitHub always runs the copy of
+# this file that is on the default branch, never a pull request's version, so a
+# pull request can change what CI does but cannot change what happens here.
+#
+# `workflows:` matches CI's `name:` field, not its filename. Keep the two in
+# step: renaming the CI workflow silently stops deployments, because a
+# `workflow_run` trigger that matches nothing is not an error.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    # Filters on the branch of the CI run that triggered this one.
+    branches: [main]
+
+# Least privilege. This workflow checks nothing out, reads no repository
+# content, and writes no commits, statuses, or comments, so the Actions token
+# needs no scopes at all. The one credential it uses is the deploy hook, which
+# arrives as a secret and is unrelated to this token.
+permissions: {}
+
+# One deployment at a time, and never interrupt one in flight:
+# `cancel-in-progress: false` because aborting a half-applied deploy leaves the
+# service in a state neither commit describes, which is worse than waiting.
+# GitHub keeps only the newest pending run per group, so a burst of merges
+# collapses into "deploy the latest commit" instead of replaying each one.
+concurrency:
+  group: deploy-render-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Render
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Three independent guards, because `workflow_run` fires on *every*
+    # completed CI run -- including failures and pull requests:
+    #
+    #   conclusion  CI must have passed. Without this, a red build deploys.
+    #   event       the CI run must have come from a push, which excludes
+    #               pull_request runs even for a branch that happens to be
+    #               named `main` in a fork.
+    #   head_branch belt and braces with the `branches:` filter above, and the
+    #               check that still holds if that filter is ever loosened.
+    #
+    # A run that fails these shows as a skipped job rather than a silent
+    # no-trigger, so "CI passed but nothing deployed" is visible in the UI.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    steps:
+      # Values from the event arrive through the environment rather than being
+      # interpolated into the script. A branch or commit message is attacker-
+      # influenced text, and `${{ }}` inside `run:` is substituted before the
+      # shell sees it, which is how that text becomes a command.
+      - name: Report what is being deployed
+        env:
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          CI_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          echo "::notice::Deploying ${HEAD_SHA} -- CI run ${CI_RUN_ID} succeeded on main."
+          {
+            echo "### Render deployment"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Commit | \`${HEAD_SHA}\` |"
+            echo "| Triggering CI run | [${CI_RUN_ID}](${CI_RUN_URL}) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Trigger the Render deployment
+        env:
+          # The hook URL embeds its own key, so the entire string is the
+          # secret -- there is no "safe" prefix to log. Passed through the
+          # environment, never as a command-line argument, so it stays out of
+          # any shell trace and out of the runner's process list.
+          DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${DEPLOY_HOOK_URL}" ]; then
+            echo "::error::RENDER_DEPLOY_HOOK_URL is not configured. Add it as a repository secret -- see the README."
+            exit 1
+          fi
+
+          response="${RUNNER_TEMP}/render-response.json"
+
+          # `--write-out '%{http_code}'` instead of `--fail`: curl's own error
+          # messages can quote the URL it was handed, and here the URL is the
+          # credential. Reading the status code ourselves keeps it out of the
+          # log even in the failure paths. `--silent` without `--show-error` for
+          # the same reason; a transport failure is reported as 000 below.
+          # Retries cover a transient network blip, not a rejected request --
+          # curl does not retry a 4xx, so this cannot double-submit a deploy.
+          status="$(curl --silent --request POST \
+            --max-time 30 --retry 3 --retry-connrefused \
+            --output "${response}" --write-out '%{http_code}' \
+            "${DEPLOY_HOOK_URL}" || echo "000")"
+
+          case "${status}" in
+            2*)
+              deploy_id="$(jq -r '.deploy.id // empty' "${response}" 2>/dev/null || true)"
+              # Deliberately "accepted", not "deployed". The hook returns as
+              # soon as Render queues the build; the build, the health check,
+              # and the cutover all happen afterwards and can still fail. This
+              # job cannot observe that, so it must not claim it.
+              echo "::notice::Render accepted the deployment request (HTTP ${status})${deploy_id:+ -- deploy ${deploy_id}}."
+              {
+                echo "| Render response | HTTP ${status} (request accepted) |"
+                echo "| Render deploy id | \`${deploy_id:-not reported}\` |"
+                echo ""
+                echo "Render now builds the image and runs its health check."
+                echo "A green job here means the deployment was **requested**, not that it succeeded --"
+                echo "confirm the outcome in the Render dashboard, or against \`/health\` on the service URL."
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            000)
+              echo "::error::Could not reach Render -- no HTTP response within the timeout."
+              exit 1
+              ;;
+            *)
+              echo "::error::Render rejected the deployment request with HTTP ${status}."
+              # The body is what distinguishes a deleted service from a
+              # suspended one or a rotated hook, and it does not contain the
+              # URL. Actions masks registered secrets in log output regardless.
+              echo "Response body:"
+              cat "${response}" || true
+              exit 1
+              ;;
+          esac
