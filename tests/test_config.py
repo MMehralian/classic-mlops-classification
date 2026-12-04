@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -24,6 +25,27 @@ def test_defaults_are_usable_without_any_environment() -> None:
     assert settings.random_seed == 42
     assert settings.is_production is False
     assert settings.model_path.name == "model.joblib"
+
+
+def test_default_output_paths_are_relative_to_the_working_directory() -> None:
+    """Absolute defaults derived from the source tree break once installed non-editable."""
+    settings = build_settings()
+
+    assert not settings.model_path.is_absolute()
+    assert not settings.reports_dir.is_absolute()
+    assert settings.model_path == Path("artifacts/models/logistic_regression/model.joblib")
+    assert settings.reports_dir == Path("artifacts/metrics")
+
+
+def test_output_paths_accept_absolute_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deployments mount a volume and point both at it."""
+    monkeypatch.setenv("MODEL_PATH", "/mnt/models/current.joblib")
+    monkeypatch.setenv("REPORTS_DIR", "/mnt/metrics")
+
+    settings = build_settings()
+
+    assert settings.model_path == Path("/mnt/models/current.joblib")
+    assert settings.reports_dir == Path("/mnt/metrics")
 
 
 def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

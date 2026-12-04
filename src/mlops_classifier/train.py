@@ -14,11 +14,13 @@ from those rows only and never from the test split.
 from __future__ import annotations
 
 import json
+import platform
 from dataclasses import dataclass
 from pathlib import Path
 
 import mlflow
 import mlflow.sklearn
+import numpy as np
 import pandas as pd
 import sklearn
 from mlflow.models import infer_signature
@@ -27,7 +29,15 @@ from sklearn.pipeline import Pipeline
 from mlops_classifier import __version__
 from mlops_classifier.artifact import ModelArtifact, save_artifact
 from mlops_classifier.config import Settings, get_settings
-from mlops_classifier.data import POSITIVE_CLASS, Dataset, DataSplits, load_splits, summarise_splits
+from mlops_classifier.data import (
+    NEGATIVE_CLASS,
+    POSITIVE_CLASS,
+    TARGET_NAME,
+    Dataset,
+    DataSplits,
+    load_splits,
+    summarise_splits,
+)
 from mlops_classifier.evaluation import (
     DECISION_THRESHOLD,
     ClassificationMetrics,
@@ -36,13 +46,29 @@ from mlops_classifier.evaluation import (
     evaluate,
 )
 from mlops_classifier.logging_config import configure_logging, get_logger
-from mlops_classifier.model import CANDIDATE_PARAMS, ModelParams, build_pipeline
+from mlops_classifier.model import (
+    CANDIDATE_PARAMS,
+    CLASSIFIER_STEP,
+    SCALER_STEP,
+    ModelParams,
+    build_pipeline,
+)
 
 logger = get_logger(__name__)
 
 SELECTION_METRIC = "roc_auc"
 MLFLOW_MODEL_ARTIFACT_PATH = "model"
+MLFLOW_CONFIG_ARTIFACT_PATH = "config"
 DATASET_NAME = "breast_cancer_wisconsin"
+
+EVALUATION_FILENAME = "evaluation.json"
+CLASSIFICATION_REPORT_FILENAME = "classification_report.txt"
+CONFUSION_MATRIX_FILENAME = "confusion_matrix.csv"
+TRAINING_CONFIG_FILENAME = "training_config.json"
+
+# Incremented when the training-config layout changes, so a consumer reading an
+# older file can tell rather than guess.
+TRAINING_CONFIG_SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,30 +137,116 @@ def write_reports(
     test_metrics: ClassificationMetrics,
     reports_dir: Path,
 ) -> list[Path]:
-    """Write the classification report, confusion matrix, and metrics to disk."""
+    """Write the classification report, confusion matrix, and metrics to disk.
+
+    Validation and test metrics are kept under separate keys rather than merged,
+    so a reader can never mistake a selection score for a generalisation score.
+    """
     reports_dir.mkdir(parents=True, exist_ok=True)
 
-    report_path = reports_dir / "classification_report.txt"
+    report_path = reports_dir / CLASSIFICATION_REPORT_FILENAME
     report_path.write_text(classification_report_text(pipeline, test_split), encoding="utf-8")
 
-    matrix_path = reports_dir / "confusion_matrix.csv"
-    confusion_matrix_frame(pipeline, test_split).to_csv(matrix_path)
+    matrix = confusion_matrix_frame(pipeline, test_split)
+    matrix_path = reports_dir / CONFUSION_MATRIX_FILENAME
+    matrix.to_csv(matrix_path)
 
-    metrics_path = reports_dir / "metrics.json"
-    metrics_path.write_text(
+    evaluation_path = reports_dir / EVALUATION_FILENAME
+    evaluation_path.write_text(
         json.dumps(
             {
                 "validation": validation_metrics.as_dict(),
                 "test": test_metrics.as_dict(),
                 "threshold": DECISION_THRESHOLD,
                 "positive_class": POSITIVE_CLASS,
+                # Plain ints: numpy integers are not JSON-serialisable.
+                "confusion_matrix": {
+                    str(row): {str(column): int(value) for column, value in values.items()}
+                    for row, values in matrix.to_dict(orient="index").items()
+                },
             },
             indent=2,
         ),
         encoding="utf-8",
     )
 
-    return [report_path, matrix_path, metrics_path]
+    return [report_path, matrix_path, evaluation_path]
+
+
+def build_training_config(
+    artifact: ModelArtifact,
+    *,
+    settings: Settings,
+    splits: DataSplits,
+    selection: SelectionResult,
+) -> dict[str, object]:
+    """Assemble everything needed to reproduce this training run.
+
+    Captures the three things that together determine the result: the data
+    contract (loader, labels, feature order), the search and the seed that drove
+    it, and the library versions that executed it. Re-running with this
+    configuration on the same versions reproduces the model bit for bit.
+
+    ``mlflow_tracking_uri`` is deliberately excluded. It is a connection string
+    that can carry embedded credentials, and this file is written to disk next to
+    a shareable model artifact.
+    """
+    return {
+        "schema_version": TRAINING_CONFIG_SCHEMA_VERSION,
+        "model_version": artifact.model_version,
+        "run_id": artifact.run_id,
+        "trained_at": artifact.trained_at,
+        "dataset": {
+            "name": DATASET_NAME,
+            "loader": "sklearn.datasets.load_breast_cancer",
+            "target_name": TARGET_NAME,
+            "positive_class": POSITIVE_CLASS,
+            "negative_class": NEGATIVE_CLASS,
+            "n_features": len(artifact.feature_names),
+            "feature_names": list(artifact.feature_names),
+        },
+        "split": {
+            "strategy": "stratified_two_stage_holdout",
+            "random_seed": settings.random_seed,
+            "test_size": settings.test_size,
+            "validation_size": settings.validation_size,
+            **summarise_splits(splits),
+        },
+        "model": {
+            "pipeline_steps": [SCALER_STEP, CLASSIFIER_STEP],
+            "estimator": "sklearn.linear_model.LogisticRegression",
+            "selected_params": dict(artifact.params),
+            "threshold": artifact.threshold,
+            "fitted_on": ["train", "validation"],
+            "evaluated_on": "test",
+        },
+        "selection": {
+            "metric": SELECTION_METRIC,
+            "split": "validation",
+            "n_candidates": len(selection.ranking),
+            "candidates": [
+                {**params.as_dict(), SELECTION_METRIC: score} for params, score in selection.ranking
+            ],
+        },
+        "environment": {
+            "python": platform.python_version(),
+            "package_version": artifact.package_version,
+            "scikit_learn": artifact.sklearn_version,
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+            "mlflow": mlflow.__version__,
+        },
+        "tracking": {"experiment_name": settings.mlflow_experiment_name},
+    }
+
+
+def write_training_config(config: dict[str, object], path: Path) -> Path:
+    """Write the training configuration as JSON beside the model artifact."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, indent=2, sort_keys=False), encoding="utf-8")
+
+    logger.info("training configuration saved", extra={"path": str(path)})
+    return path
 
 
 def train(settings: Settings | None = None) -> ModelArtifact:
@@ -212,6 +324,12 @@ def train(settings: Settings | None = None) -> ModelArtifact:
             run_id=run_id,
         )
         save_artifact(artifact, settings.model_path)
+
+        config_path = write_training_config(
+            build_training_config(artifact, settings=settings, splits=splits, selection=selection),
+            settings.model_path.parent / TRAINING_CONFIG_FILENAME,
+        )
+        mlflow.log_artifact(str(config_path), artifact_path=MLFLOW_CONFIG_ARTIFACT_PATH)
 
     logger.info(
         "training run complete",

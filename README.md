@@ -19,6 +19,44 @@ The positive class is **malignant**.
 | 6 | GitHub Actions CI | Planned |
 | 7 | Deployment to Render | Planned |
 
+## Dataset
+
+Breast Cancer Wisconsin (Diagnostic), loaded from `sklearn.datasets.load_breast_cancer`.
+It ships with scikit-learn, so no download step or credentials are needed and the
+input is identical on every machine.
+
+**569 samples, 30 numeric features, no missing values.** The features are 10 cell-nucleus
+measurements, each reported as three statistics over the nuclei in an image:
+
+| Measurement | Statistics | Resulting columns |
+| ----------- | ---------- | ----------------- |
+| radius, texture, perimeter, area, smoothness, compactness, concavity, concave points, symmetry, fractal dimension | mean, standard error, worst (largest) | `mean_radius`, `radius_error`, `worst_radius`, … |
+
+Upstream names contain spaces (`mean radius`); `data.py` normalises them to
+snake_case once at load time so training and serving share one column contract.
+
+Feature scales differ by roughly five orders of magnitude — `mean_area` averages
+654.9 while `mean_fractal_dimension` averages 0.063. `StandardScaler` is therefore
+load-bearing rather than cosmetic: without it the regularisation penalty would fall
+almost entirely on the small-magnitude features.
+
+### Target labels
+
+The raw dataset encodes **`0 = malignant`, `1 = benign`** — the clinically
+important class is the zero. `data.py` inverts this so `1 = malignant`, and
+resolves the code from `target_names` rather than hardcoding it, so an upstream
+reordering cannot silently flip the meaning of every metric.
+
+| Class | Project label | Count | Share |
+| ----- | ------------- | ----- | ----- |
+| malignant | `1` (**positive**) | 212 | 37.3% |
+| benign | `0` (negative) | 357 | 62.7% |
+
+The classes are moderately imbalanced, which is why **ROC-AUC drives model
+selection** and `class_weight="balanced"` is one of the searched candidates.
+Recall on the malignant class is the metric that matters most here: a false
+negative is a missed cancer, which is far costlier than a false positive.
+
 ## Requirements
 
 - Python 3.12
@@ -65,8 +103,8 @@ silently falling back.
 | `VALIDATION_SIZE` | `0.2` | Must sum with `TEST_SIZE` to less than 1.0 |
 | `MLFLOW_TRACKING_URI` | `http://localhost:5000` | Use the compose service name inside containers |
 | `MLFLOW_EXPERIMENT_NAME` | `breast-cancer-classification` | |
-| `MODEL_PATH` | `models/model.joblib` | Serving artifact, loaded once at startup |
-| `REPORTS_DIR` | `reports` | Where training writes its reports |
+| `MODEL_PATH` | `artifacts/models/logistic_regression/model.joblib` | Serving artifact, loaded once at startup |
+| `REPORTS_DIR` | `artifacts/metrics` | Where training writes its evaluation outputs |
 
 A `.env` file is read for local development only; real environment variables take
 precedence over it.
@@ -89,16 +127,41 @@ ROC-AUC, refits the winner on train plus validation, then reads the test split
 exactly once to produce the reported metrics. The test split never influences
 model selection.
 
-Outputs:
+### Outputs
 
-| Where | What |
-| ----- | ---- |
-| `MODEL_PATH` | `ModelArtifact`: fitted pipeline, model version, feature order, decision threshold, scikit-learn version |
-| `REPORTS_DIR` | `classification_report.txt`, `confusion_matrix.csv`, `metrics.json` |
-| MLflow run | Parameters, validation and test metrics, tags, model with signature, and the reports |
+```
+artifacts/
+  models/logistic_regression/
+    model.joblib              fitted pipeline + serving metadata
+    training_config.json      everything needed to reproduce the run
+  metrics/
+    evaluation.json           validation and test metrics, confusion matrix
+    classification_report.txt per-class precision/recall/F1
+    confusion_matrix.csv      labelled 2x2 matrix
+```
+
+Both locations are configurable (`MODEL_PATH`, `REPORTS_DIR`) and the whole
+`artifacts/` tree is git-ignored. The same files are logged to the MLflow run
+alongside the parameters, metrics, tags, and the model with its signature.
+
+`model.joblib` holds a `ModelArtifact` — the fitted pipeline plus the feature
+order, decision threshold, positive class, and the scikit-learn version that
+fitted it, so serving can detect skew instead of silently mispredicting.
+
+`training_config.json` records the data contract, the seed and split strategy,
+every candidate with its validation score, the selected hyperparameters, and the
+library versions. It deliberately omits `MLFLOW_TRACKING_URI`, since a tracking
+URI can embed credentials and this file sits next to a shareable artifact.
 
 The model version is `{package_version}+{run_id[:8]}`, so a served model traces
 back to the exact tracked run.
+
+### Reproducibility
+
+A single `RANDOM_SEED` drives both the splits and the solver. With the seed and
+library versions from `training_config.json`, a re-run reproduces the same
+model: splits are deterministic and stratified, the candidate list is ordered so
+ties resolve the same way, and `max` takes the first maximum.
 
 ## Logging
 

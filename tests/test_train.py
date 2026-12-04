@@ -25,8 +25,12 @@ from mlops_classifier.evaluation import evaluate
 from mlops_classifier.model import SCALER_STEP, ModelParams
 from mlops_classifier.train import (
     DATASET_NAME,
+    MLFLOW_CONFIG_ARTIFACT_PATH,
     MLFLOW_MODEL_ARTIFACT_PATH,
     SELECTION_METRIC,
+    TRAINING_CONFIG_FILENAME,
+    TRAINING_CONFIG_SCHEMA_VERSION,
+    build_training_config,
     main,
     select_params,
     train,
@@ -110,17 +114,39 @@ def test_write_reports_creates_all_three_files(
     assert [p.name for p in paths] == [
         "classification_report.txt",
         "confusion_matrix.csv",
-        "metrics.json",
+        "evaluation.json",
     ]
     assert all(p.is_file() for p in paths)
 
-    report, matrix, metrics_file = paths
+    report, matrix, evaluation_file = paths
     assert POSITIVE_CLASS in report.read_text(encoding="utf-8")
     assert "predicted_malignant" in matrix.read_text(encoding="utf-8")
 
-    payload = json.loads(metrics_file.read_text(encoding="utf-8"))
+    payload = json.loads(evaluation_file.read_text(encoding="utf-8"))
     assert payload["positive_class"] == POSITIVE_CLASS
     assert set(payload["test"]) == {"accuracy", "precision", "recall", "f1", "roc_auc"}
+    assert set(payload["validation"]) == set(payload["test"])
+
+
+def test_evaluation_json_embeds_a_serialisable_confusion_matrix(
+    fitted_pipeline: Pipeline, training_splits: DataSplits, tmp_path: Path
+) -> None:
+    """The matrix must survive a JSON round trip; numpy ints would not."""
+    metrics = evaluate(fitted_pipeline, training_splits.validation)
+
+    *_, evaluation_file = write_reports(
+        fitted_pipeline,
+        training_splits.test,
+        validation_metrics=metrics,
+        test_metrics=metrics,
+        reports_dir=tmp_path / "metrics",
+    )
+
+    matrix = json.loads(evaluation_file.read_text(encoding="utf-8"))["confusion_matrix"]
+
+    assert set(matrix) == {"actual_benign", "actual_malignant"}
+    total = sum(int(v) for row in matrix.values() for v in row.values())
+    assert total == training_splits.test.n_samples
 
 
 # --- End-to-end training run --------------------------------------------------
@@ -177,7 +203,7 @@ def test_training_writes_reports_to_the_configured_directory(
 
     assert (settings.reports_dir / "classification_report.txt").is_file()
     assert (settings.reports_dir / "confusion_matrix.csv").is_file()
-    assert (settings.reports_dir / "metrics.json").is_file()
+    assert (settings.reports_dir / "evaluation.json").is_file()
 
 
 def test_final_model_excludes_the_test_split_from_preprocessing(
@@ -253,8 +279,14 @@ def test_mlflow_run_logs_the_model_and_reports(
     assert report_files == {
         "classification_report.txt",
         "confusion_matrix.csv",
-        "metrics.json",
+        "evaluation.json",
     }
+
+    config_files = {
+        info.path.split("/")[-1]
+        for info in client.list_artifacts(str(artifact.run_id), MLFLOW_CONFIG_ARTIFACT_PATH)
+    }
+    assert config_files == {TRAINING_CONFIG_FILENAME}
 
 
 @pytest.mark.usefixtures("_restore_root_logger")
@@ -272,7 +304,95 @@ def test_main_trains_from_environment_configuration(
 
     artifact = load_artifact(tmp_path / "models" / "model.joblib")
     assert artifact.run_id is not None
-    assert (tmp_path / "reports" / "metrics.json").is_file()
+    assert (tmp_path / "reports" / "evaluation.json").is_file()
+    assert (tmp_path / "models" / TRAINING_CONFIG_FILENAME).is_file()
+
+
+# --- Reproducible training configuration --------------------------------------
+
+
+def read_training_config(settings: Settings) -> dict[str, object]:
+    path = settings.model_path.parent / TRAINING_CONFIG_FILENAME
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_training_config_is_written_beside_the_model(
+    trained: tuple[ModelArtifact, Settings],
+) -> None:
+    """Model and the config that produced it must travel together."""
+    _, settings = trained
+
+    assert (settings.model_path.parent / TRAINING_CONFIG_FILENAME).is_file()
+
+
+def test_training_config_captures_the_reproducibility_inputs(
+    trained: tuple[ModelArtifact, Settings],
+) -> None:
+    artifact, settings = trained
+    config = read_training_config(settings)
+
+    assert config["schema_version"] == TRAINING_CONFIG_SCHEMA_VERSION
+    assert config["model_version"] == artifact.model_version
+    assert config["run_id"] == artifact.run_id
+
+    assert config["split"]["random_seed"] == settings.random_seed
+    assert config["split"]["test_size"] == settings.test_size
+    assert config["split"]["validation_size"] == settings.validation_size
+    assert config["split"]["n_train"] == 341
+
+    assert config["dataset"]["loader"] == "sklearn.datasets.load_breast_cancer"
+    assert config["dataset"]["positive_class"] == POSITIVE_CLASS
+    # Feature order is part of the contract, so it is pinned, not just counted.
+    assert config["dataset"]["feature_names"] == list(artifact.feature_names)
+
+    assert config["model"]["selected_params"] == artifact.params
+    assert config["model"]["pipeline_steps"] == ["scaler", "classifier"]
+    assert config["model"]["threshold"] == artifact.threshold
+
+    environment = config["environment"]
+    assert environment["scikit_learn"] == artifact.sklearn_version
+    assert environment["python"].startswith("3.12")
+    assert {"numpy", "pandas", "mlflow", "package_version"} <= set(environment)
+
+
+def test_training_config_records_every_candidate_with_its_score(
+    trained: tuple[ModelArtifact, Settings],
+) -> None:
+    artifact, settings = trained
+    selection = read_training_config(settings)["selection"]
+
+    assert selection["metric"] == SELECTION_METRIC
+    assert selection["split"] == "validation"
+    assert len(selection["candidates"]) == selection["n_candidates"] == 8
+
+    best = max(selection["candidates"], key=lambda candidate: candidate[SELECTION_METRIC])
+    assert {key: best[key] for key in artifact.params} == artifact.params
+
+
+def test_training_config_excludes_the_tracking_uri(
+    trained: tuple[ModelArtifact, Settings],
+) -> None:
+    """A tracking URI can embed credentials; it must not reach a shareable file."""
+    _, settings = trained
+    raw = (settings.model_path.parent / TRAINING_CONFIG_FILENAME).read_text(encoding="utf-8")
+
+    assert settings.mlflow_tracking_uri not in raw
+    assert "mlflow_tracking_uri" not in raw
+    assert json.loads(raw)["tracking"] == {"experiment_name": settings.mlflow_experiment_name}
+
+
+def test_build_training_config_is_json_serialisable(
+    trained: tuple[ModelArtifact, Settings], training_splits: DataSplits
+) -> None:
+    """Guards against a numpy scalar leaking in and breaking the write."""
+    artifact, settings = trained
+    selection = select_params(training_splits, candidates=(ModelParams(),), random_seed=42)
+
+    config = build_training_config(
+        artifact, settings=settings, splits=training_splits, selection=selection
+    )
+
+    assert json.loads(json.dumps(config))["selection"]["n_candidates"] == 1
 
 
 def test_mlflow_model_records_a_signature(

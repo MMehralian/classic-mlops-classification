@@ -18,8 +18,6 @@ Environment = Literal["local", "ci", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 LogFormat = Literal["json", "text"]
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
 
 class Settings(BaseSettings):
     """Typed, validated application settings.
@@ -54,13 +52,18 @@ class Settings(BaseSettings):
     mlflow_tracking_uri: str = "http://localhost:5000"
     mlflow_experiment_name: str = "breast-cancer-classification"
 
-    # Serving artifact produced by training and loaded once at API startup.
-    model_path: Path = PROJECT_ROOT / "models" / "model.joblib"
+    # Training outputs. Both defaults are deliberately relative: they resolve
+    # against the working directory, which keeps them correct inside a container
+    # regardless of where the package itself is installed. An absolute path from
+    # the environment overrides them for deployments that mount a volume.
+    #
+    # The model directory is named after the algorithm so a second model type can
+    # be added later without either one having to move.
+    model_path: Path = Path("artifacts/models/logistic_regression/model.joblib")
 
-    # Training reports (classification report, confusion matrix, metrics).
-    # Deliberately relative: resolved against the working directory, which keeps
-    # it correct inside a container regardless of where the package is installed.
-    reports_dir: Path = Path("reports")
+    # Evaluation outputs: evaluation.json, classification_report.txt,
+    # confusion_matrix.csv.
+    reports_dir: Path = Path("artifacts/metrics")
 
     @field_validator("log_level", mode="before")
     @classmethod
