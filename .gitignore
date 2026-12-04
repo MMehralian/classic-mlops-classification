@@ -24,9 +24,32 @@ coverage.xml
 models/
 mlruns/
 mlartifacts/
-artifacts/
 *.joblib
 *.pkl
+
+# Training outputs are build products: they churn on every run, and evaluation
+# reports belong to the CI run that produced them. Written as `artifacts/*`
+# rather than `artifacts/` so Git still descends into the directory -- a
+# re-include cannot rescue a file whose parent directory is itself excluded.
+# The intermediate directories are re-included one level at a time for the same
+# reason, and because `models/` above matches `artifacts/models/` at any depth.
+artifacts/*
+!artifacts/models/
+artifacts/models/*
+!artifacts/models/logistic_regression/
+artifacts/models/logistic_regression/*
+
+# The one deliberate exception, and the reason the rules above are shaped this
+# way. Render builds the image from this repository, and the Dockerfile bakes
+# the fitted pipeline in, so the serving artifact has to be a tracked file:
+# there is no step on Render that could produce it, and CI's job-to-job artifact
+# handoff has no equivalent there. Committed with the config that generated it,
+# so the binary is auditable rather than anonymous.
+#
+# Regenerate both with `make train` before committing a model change -- see
+# "Regenerating the model artifact" in the README.
+!artifacts/models/logistic_regression/model.joblib
+!artifacts/models/logistic_regression/training_config.json
 
 # Local databases and container volumes
 *.db

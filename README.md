@@ -215,9 +215,12 @@ mlartifacts/<run_id>/         artifacts for that run, as logged to MLflow
 ```
 
 Every location is configurable (`MODEL_PATH`, `REPORTS_DIR`,
-`MLFLOW_TRACKING_URI`, `MLFLOW_ARTIFACTS_DIR`), and all of them are git-ignored.
-The files under `artifacts/` are also logged to the MLflow run alongside the
-parameters, metrics, tags, and the model with its signature.
+`MLFLOW_TRACKING_URI`, `MLFLOW_ARTIFACTS_DIR`). All of them are git-ignored
+**except** `model.joblib` and `training_config.json`, which are tracked
+deliberately — see [Regenerating the model
+artifact](#regenerating-the-model-artifact). The files under `artifacts/` are
+also logged to the MLflow run alongside the parameters, metrics, tags, and the
+model with its signature.
 
 `model.joblib` holds a `ModelArtifact` — the fitted pipeline plus the feature
 order, decision threshold, positive class, and the scikit-learn version that
@@ -231,6 +234,61 @@ URI can embed credentials and this file sits next to a shareable artifact.
 The model version is `{package_version}+{run_id[:8]}`, so a served model traces
 back to the exact tracked run.
 
+### Regenerating the model artifact
+
+Two of the training outputs are **tracked in Git**:
+
+```
+artifacts/models/logistic_regression/model.joblib          the fitted pipeline
+artifacts/models/logistic_regression/training_config.json  what produced it
+```
+
+Everything else under `artifacts/` stays ignored.
+
+**Why these two are committed.** Render builds the image from this repository,
+and the Dockerfile bakes the fitted pipeline into it. There is no step on Render
+that could train a model first, and CI's job-to-job artifact handoff has no
+equivalent there, so the serving artifact has to be a tracked file or the build
+fails at `COPY`. `training_config.json` comes along so the committed binary is
+auditable — the seed, splits, candidates, and library versions that produced it
+are readable without rerunning anything.
+
+This is a deliberate exception to "don't commit build products", made because
+this is a small demo project and the model is 4 KB. It is not the pattern to
+reach for at scale: a model registry, or publishing the CI-built image to a
+registry and having Render pull *that*, keeps "the artifact CI verified" and
+"the artifact production runs" the same bytes without putting binaries in Git
+history.
+
+**Regenerate before committing a model change:**
+
+```bash
+make train       # rewrites model.joblib and training_config.json
+make validate    # asserts the artifact is complete and servable
+git status       # both files should appear as modified
+```
+
+Then commit them with the code change that motivated the retrain, so the model
+and the code that serves it move together.
+
+Notes:
+
+- `.gitignore` re-includes these two paths by name, so a plain `git add` picks
+  them up — **no `git add -f` needed**. If you find yourself reaching for `-f`,
+  the path has changed and the ignore rules need updating rather than
+  overriding.
+- Training is seeded and deterministic, but the model version embeds the MLflow
+  run id (`0.1.0+<run_id[:8]>`), so every retrain produces a different version
+  string and a different file. A diff on `model.joblib` is therefore expected
+  and uninformative; `training_config.json` is the readable record of what
+  changed.
+- The metrics files stay ignored on purpose. They belong to the run that
+  produced them, and CI uploads them as run artifacts.
+- Forgetting to retrain is not silent: CI trains from scratch and
+  `scripts/validate_artifacts.py` gates the result, and the committed artifact
+  is what the Docker build bakes in, so a stale model shows up as a version
+  mismatch rather than a wrong answer.
+
 ### Reproducibility
 
 A single `RANDOM_SEED` drives both the splits and the solver. With the seed and
@@ -240,10 +298,12 @@ ties resolve the same way, and `max` takes the first maximum.
 
 ## Serving API
 
-Train first — the API loads an existing artifact and never trains:
+The API loads an existing artifact and never trains. A fresh clone already has
+one (`model.joblib` is tracked), so `make train` is only needed to regenerate it
+after a code change:
 
 ```bash
-make train
+make train                                   # optional: refresh the artifact
 make serve                                  # http://127.0.0.1:8000
 make serve API_PORT=9000                     # override host/port
 ```
@@ -365,9 +425,12 @@ The image serves a model from a file. It contains no tracking server, no
 database, no credentials, and nothing from the developer's filesystem beyond the
 one artifact it bakes in.
 
-**Train first.** `artifacts/` is git-ignored, so a fresh clone has no model and
-the build fails at the `COPY` rather than producing an image that starts and
-cannot predict.
+**The model comes from the repository.** `model.joblib` is tracked, so a fresh
+clone can build the image without training first — which is what lets Render
+build it. If the file is ever missing, the build fails at the `COPY` rather than
+producing an image that starts and cannot predict. Run `make train` to
+regenerate it after a code change; see [Regenerating the model
+artifact](#regenerating-the-model-artifact).
 
 ```bash
 make train         # produces artifacts/models/logistic_regression/model.joblib
@@ -434,11 +497,17 @@ Three jobs. `quality` and `model` start in parallel; `docker` waits for `model`.
 | **Model validation** | Training still runs end to end and yields servable artifacts | `train-model`, then `scripts/validate_artifacts.py` |
 | **Docker build** | The production image still builds *and* serves | Buildx build, start the container, `scripts/smoke_test.py` |
 
-**Why `docker` needs `model`.** The image bakes in a trained pipeline, and
-`artifacts/` is git-ignored, so a fresh checkout has no model to copy. The
-training job uploads `model.joblib` as a workflow artifact and the Docker job
-downloads it — which also means the image is built from the model *this commit*
-produces, rather than whatever a developer happened to have on disk.
+**Why `docker` needs `model`.** The training job uploads `model.joblib` as a
+workflow artifact and the Docker job downloads it, so CI builds the image from
+the model *this commit's code produces* rather than the one committed to the
+repository. Now that `model.joblib` is tracked the handoff is no longer required
+for the build to work, but it is still what makes CI a check on the training
+pipeline rather than on a checked-in binary.
+
+One consequence worth knowing: because the download overwrites the committed
+file in the workspace, CI validates the *freshly trained* artifact, not the
+committed one. Render deploys the committed one. See [Remaining
+gaps](#remaining-gaps).
 
 **A build is not a passing check.** A wrong `CMD`, or a model the non-root user
 cannot read, would both build cleanly and then fail to serve. So the Docker job
@@ -612,30 +681,27 @@ calling nothing.
 
 Three preconditions, none of which are the workflow's doing:
 
-1. **`main` must exist, and both workflow files must be on it.** GitHub only
-   fires `workflow_run` for workflow files present on the default branch. Local
-   refs currently show `feature/phase-1-scaffolding` as the only branch, so
-   until this work lands on `main`, `deploy.yml` will never trigger.
+1. **Both workflow files must be on `main`** — **satisfied.** GitHub only fires
+   `workflow_run` for workflow files present on the default branch; `ci.yml` and
+   `deploy.yml` are both tracked there. A copy of `deploy.yml` living only on a
+   feature branch would never trigger.
 2. **Turn Render's own auto-deploy off.** A Render Web Service connected to a
    repository deploys on push by default. Leaving that on *and* calling the
    deploy hook means two deployments per merge — the duplicate this workflow is
    meant to prevent. Set **Settings → Auto-Deploy → No** so the hook is the only
    path to production.
-3. **The image needs a model artifact that is not in the repository.**
-   `artifacts/` is git-ignored, so `model.joblib` is untracked and the
-   Dockerfile's `COPY artifacts/models/logistic_regression/model.joblib` will
-   fail when Render builds from a clone. CI sidesteps this by handing the
-   artifact from the `model` job to the `docker` job; Render has no equivalent.
-   Resolving it is a deliberate decision, not a tweak:
+3. **The image needs a model artifact in the repository** — **resolved.**
+   `model.joblib` is now tracked, so Render's clone contains it and the
+   Dockerfile's `COPY` succeeds. Previously `artifacts/` was ignored wholesale
+   and the build failed there. See [Regenerating the model
+   artifact](#regenerating-the-model-artifact) for why these two files are the
+   exception and how to refresh them.
 
-   | Option | Trade-off |
-   | ------ | --------- |
-   | Commit the artifact | Simplest, and makes the deployed model auditable — but puts a binary in Git history, against this project's Git standards unless explicitly allowed |
-   | Push the CI-built image to a registry and point Render at the image | Deploys the *exact* image CI smoke-tested; needs a registry, credentials, and a change to how Render pulls |
-   | Train during the Docker build | No handoff needed — but pulls MLflow into the serving image, lengthens every build, and the deployed model is no longer the one CI validated |
-
-   The second is the right end state for a project structured this way: it keeps
-   "the artifact CI verified" and "the artifact production runs" the same bytes.
+   Committing the artifact was chosen for a 4 KB demo model. The alternative
+   worth adopting if this grows — pushing the CI-built image to a registry and
+   pointing Render at the image — keeps "the artifact CI verified" and "the
+   artifact production runs" the same bytes without putting binaries in Git
+   history.
 
 ### A green deploy job is not a successful deployment
 
@@ -654,6 +720,42 @@ with protection rules, so deployments require an approval or a wait timer and
 the hook becomes an environment secret rather than a repository one; and pinning
 actions to commit SHAs. Neither is configured here, because both change
 repository settings rather than files.
+
+### Remaining gaps
+
+**CI does not validate the committed artifact.** The `docker` job downloads the
+freshly trained `model.joblib`, which overwrites the tracked file in the
+workspace. So CI proves the *training pipeline* produces a servable model, while
+Render deploys the *committed* bytes — and nothing currently checks those. A
+stale or corrupted `model.joblib` in a commit would pass CI and then ship.
+
+Byte-comparing the two will not work: the model version embeds the MLflow run
+id, so every retrain legitimately produces a different file. The check that does
+work is to load the committed artifact *before* the download overwrites it — a
+step in the `docker` job, after checkout:
+
+```yaml
+- name: Validate the committed model artifact
+  run: |
+    pip install -e .
+    python -c "
+    from mlops_classifier.artifact import load_artifact
+    from mlops_classifier.config import Settings
+    from mlops_classifier.data import load_dataset
+    from mlops_classifier.service import PredictionService
+    service = PredictionService(load_artifact(Settings().model_path))
+    row = {n: float(v) for n, v in load_dataset().features.iloc[0].items()}
+    print('committed artifact is servable:', service.predict(row).predicted_label)
+    "
+```
+
+That asserts the tracked file exists, deserialises, satisfies the serving
+layer's feature-contract and class-mapping checks, and can score a real sample.
+
+Note it is deliberately *not* `scripts/validate_artifacts.py`: that script also
+gates the evaluation reports, which are not committed, so it exits 1 on a fresh
+checkout. Giving it a model-only mode would be the tidier version of this check.
+Neither is wired up yet.
 
 ## Logging
 

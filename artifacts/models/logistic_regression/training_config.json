@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "model_version": "0.1.0+08c85fab",
+  "run_id": "08c85fab09254d8586ab884304524507",
+  "trained_at": "2026-12-04T10:12:12.226015+00:00",
+  "dataset": {
+    "name": "breast_cancer_wisconsin",
+    "loader": "sklearn.datasets.load_breast_cancer",
+    "target_name": "malignant",
+    "positive_class": "malignant",
+    "negative_class": "benign",
+    "n_features": 30,
+    "feature_names": [
+      "mean_radius",
+      "mean_texture",
+      "mean_perimeter",
+      "mean_area",
+      "mean_smoothness",
+      "mean_compactness",
+      "mean_concavity",
+      "mean_concave_points",
+      "mean_symmetry",
+      "mean_fractal_dimension",
+      "radius_error",
+      "texture_error",
+      "perimeter_error",
+      "area_error",
+      "smoothness_error",
+      "compactness_error",
+      "concavity_error",
+      "concave_points_error",
+      "symmetry_error",
+      "fractal_dimension_error",
+      "worst_radius",
+      "worst_texture",
+      "worst_perimeter",
+      "worst_area",
+      "worst_smoothness",
+      "worst_compactness",
+      "worst_concavity",
+      "worst_concave_points",
+      "worst_symmetry",
+      "worst_fractal_dimension"
+    ]
+  },
+  "split": {
+    "strategy": "stratified_two_stage_holdout",
+    "random_seed": 42,
+    "test_size": 0.2,
+    "validation_size": 0.2,
+    "n_features": 30,
+    "n_train": 341,
+    "positive_rate_train": 0.3724,
+    "n_validation": 114,
+    "positive_rate_validation": 0.3772,
+    "n_test": 114,
+    "positive_rate_test": 0.3684
+  },
+  "model": {
+    "pipeline_steps": [
+      "scaler",
+      "classifier"
+    ],
+    "estimator": "sklearn.linear_model.LogisticRegression",
+    "selected_params": {
+      "c": 1.0,
+      "class_weight": "balanced",
+      "solver": "lbfgs",
+      "max_iter": 1000
+    },
+    "threshold": 0.5,
+    "fitted_on": [
+      "train",
+      "validation"
+    ],
+    "evaluated_on": "test"
+  },
+  "selection": {
+    "metric": "roc_auc",
+    "split": "validation",
+    "n_candidates": 8,
+    "candidates": [
+      {
+        "c": 0.01,
+        "class_weight": null,
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "roc_auc": 0.990501146413364
+      },
+      {
+        "c": 0.01,
+        "class_weight": "balanced",
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "roc_auc": 0.9908286930887651
+      },
+      {
+        "c": 0.1,
+        "class_weight": null,
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "roc_auc": 0.9950867998689813
+      },
+      {
+        "c": 0.1,
+        "class_weight": "balanced",
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "roc_auc": 0.9954143465443825
+      },
+      {
+        "c": 1.0,
+        "class_weight": null,
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "roc_auc": 0.9957418932197839
+      },
+      {
+        "c": 1.0,
+        "class_weight": "balanced",
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "roc_auc": 0.996069439895185
+      },
+      {
+        "c": 10.0,
+        "class_weight": null,
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "roc_auc": 0.9957418932197839
+      },
+      {
+        "c": 10.0,
+        "class_weight": "balanced",
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "roc_auc": 0.996069439895185
+      }
+    ]
+  },
+  "environment": {
+    "python": "3.12.13",
+    "package_version": "0.1.0",
+    "scikit_learn": "1.9.1",
+    "numpy": "2.5.5",
+    "pandas": "2.3.3",
+    "mlflow": "2.22.5"
+  },
+  "tracking": {
+    "experiment_name": "breast-cancer-classification"
+  }
+}
