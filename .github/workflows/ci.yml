@@ -74,12 +74,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # Isolated, ephemeral tracking. Pointing at the runner's temp directory
-      # keeps the SQLite store and artifacts out of the workspace, so neither
-      # can be mistaken for a build output or picked up by the Docker context,
-      # and guarantees every run starts from an empty store.
-      MLFLOW_TRACKING_URI: sqlite:///${{ runner.temp }}/mlflow/tracking.db
-      MLFLOW_ARTIFACTS_DIR: ${{ runner.temp }}/mlflow/artifacts
       MLFLOW_EXPERIMENT_NAME: ci
     steps:
       - name: Check out the repository
@@ -100,8 +94,21 @@ jobs:
       - name: Install the project with training extras
         run: pip install -e ".[training]"
 
-      - name: Create the tracking directory
-        run: mkdir -p "${{ runner.temp }}/mlflow/artifacts"
+      # Isolated, ephemeral tracking. Pointing at the runner's temp directory
+      # keeps the SQLite store and artifacts out of the workspace, so neither can
+      # be mistaken for a build output or picked up by the Docker context, and
+      # guarantees every run starts from an empty store.
+      #
+      # Exported through $GITHUB_ENV rather than a job-level `env:` block because
+      # the `runner` context is not available there -- only in steps. $RUNNER_TEMP
+      # is the same absolute path and is always set inside a `run:` shell. Note
+      # the resulting URI has four slashes: `sqlite:///` plus an absolute path is
+      # exactly how SQLAlchemy spells an absolute SQLite file.
+      - name: Configure isolated MLflow tracking
+        run: |
+          mkdir -p "$RUNNER_TEMP/mlflow/artifacts"
+          echo "MLFLOW_TRACKING_URI=sqlite:///$RUNNER_TEMP/mlflow/tracking.db" >> "$GITHUB_ENV"
+          echo "MLFLOW_ARTIFACTS_DIR=$RUNNER_TEMP/mlflow/artifacts" >> "$GITHUB_ENV"
 
       - name: Run the training pipeline
         run: train-model
